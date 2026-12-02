@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { AppNav, useMe } from "@/components/AppNav";
 import { ChatThread } from "@/components/ChatThread";
+import { HandoverPanel } from "@/components/HandoverPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
@@ -349,7 +350,9 @@ function MatchDetails() {
                         <div className="space-y-3 rounded-lg border-2 border-foreground p-4">
                           {finderClaim.questions.map((question, index) => (
                             <div key={`${index}-${question}`} className="space-y-1">
-                              <p className="text-sm font-semibold">Q{index + 1}: {question}</p>
+                              <p className="text-sm font-semibold">
+                                Q{index + 1}: {question}
+                              </p>
                               <p className="rounded-md bg-muted p-2 text-sm">
                                 {finderClaim.claimant_answers?.[index] || "No answer provided"}
                               </p>
@@ -502,10 +505,25 @@ function MatchDetails() {
               </section>
             )}
 
+            {chatUnlocked && me && match.found.kept_with === "finder" && (
+              <HandoverPanel
+                lostId={lostId}
+                foundId={foundId}
+                meId={me.id}
+                isFinder={isFinder}
+                onCompleted={() => {
+                  setShowChat(false);
+                  void matchQ.refetch();
+                }}
+              />
+            )}
+
             {showChat &&
               chatUnlocked &&
               me &&
-              match.found.kept_with === "finder" && (
+              match.found.kept_with === "finder" &&
+              match.lost.status === "open" &&
+              match.found.status === "open" && (
                 <section className="panel flex h-[28rem] flex-col p-5">
                   <h2 className="mb-3 text-xl font-bold">Message the finder</h2>
                   <ChatThread meId={me.id} lostId={lostId} foundId={foundId} />
