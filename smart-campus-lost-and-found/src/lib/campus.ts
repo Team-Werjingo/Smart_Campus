@@ -9,8 +9,8 @@ export function isCampusEmail(email: string) {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-// Max matches shown per lost item on the dashboard.
-export const MATCHES_PER_ITEM = 3;
+// Max ranked matches shown per lost item on the dashboard.
+export const MATCHES_PER_ITEM = 5;
 
 export const CAMPUS_LOCATIONS = [
   "Tabba Academic Block",
@@ -21,3 +21,14 @@ export const CAMPUS_LOCATIONS = [
   "Cricket Ground",
   "Football Ground",
 ] as const;
+
+export const CAMPUS_LOCATIONS_BY_CAMPUS = {
+  "Main Campus": CAMPUS_LOCATIONS,
+  "City Campus": ["Amman Tower", "Faisal Academic Block", "HBL Academic Center", "Pepsi Cafe"],
+} as const;
+
+export type CampusName = keyof typeof CAMPUS_LOCATIONS_BY_CAMPUS;
+
+export function formatCampusLocation(campus: CampusName, location: string) {
+  return campus === "City Campus" ? `${campus} - ${location}` : location;
+}
