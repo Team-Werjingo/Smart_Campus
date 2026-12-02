@@ -43,21 +43,16 @@ default. To configure one superadmin:
    This is a server-side Edge Function secret; do not add it to any `VITE_*`
    variable or browser bundle. Supabase supplies the function service-role
    credential at runtime; do not copy it into the app.
-3. Deploy the two functions:
+3. Deploy the bootstrap function:
    ```sh
    supabase functions deploy admin-bootstrap --no-verify-jwt
-   supabase functions deploy admin-mfa --no-verify-jwt
    ```
    Each function validates the caller's Supabase access token itself. The
    bootstrap function promotes only the exact configured email, and refuses
    to replace an already established superadmin.
-4. Configure Supabase Auth email delivery and the **Magic Link** email template
-   to include `{{ .Token }}` so the sign-in OTP is visible in the email.
-   Sign in with the configured account; the app bootstraps its superadmin role
-   and requires an emailed one-time code before completing sign-in. Verification
-   is tied to that Supabase auth session and expires after four hours. Opening
-   `/admin` also checks verification before showing admin data. Ordinary admins
-   do not need this extra prompt.
+4. Sign in with the configured account using the normal email and password.
+   Superadmins do not receive a separate OTP prompt at sign-in or when opening
+   `/admin`.
 
 The dashboard has sidebar sections for the overview, disputes, users, reports,
 matching performance, office-held items, and settings. Disputes are currently

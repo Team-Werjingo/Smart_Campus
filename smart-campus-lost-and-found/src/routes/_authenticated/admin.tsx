@@ -12,7 +12,6 @@ import {
   ImageOff,
   LayoutDashboard,
   Loader2,
-  MailCheck,
   MessageSquareWarning,
   RefreshCw,
   Settings,
@@ -126,19 +125,11 @@ function rangeLabel(range: DashboardRange) {
   return range === "all" ? "All time" : `Last ${Number.parseInt(range, 10)} days`;
 }
 
-async function invokeMfa(action: "status" | "send" | "verify", code?: string) {
-  const { data, error } = await supabase.functions.invoke("admin-mfa", { body: { action, code } });
-  if (error) throw error;
-  if (data?.error) throw new Error(data.error);
-  return data as { verified?: boolean; sent?: boolean; expires_at?: string };
-}
-
 function AdminDashboard() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { data: me, isLoading: meLoading } = useMe();
   const [section, setSection] = useState<AdminSection>("dashboard");
-  const [otp, setOtp] = useState("");
   const [matchPage, setMatchPage] = useState(0);
   const [officePage, setOfficePage] = useState(0);
   const [lostPage, setLostPage] = useState(0);
@@ -152,13 +143,7 @@ function AdminDashboard() {
   const isAdmin = me?.role === "admin";
   const since = rangeStart(dateRange);
 
-  const mfaQuery = useQuery({
-    queryKey: ["admin-mfa", me?.id],
-    queryFn: async () => (await invokeMfa("status")).verified === true,
-    enabled: isSuperadmin,
-    retry: false,
-  });
-  const canView = isAdmin || (isSuperadmin && mfaQuery.data === true);
+  const canView = isAdmin || isSuperadmin;
 
   const statsQuery = useQuery({
     queryKey: ["admin-stats", dateRange],
@@ -348,22 +333,6 @@ function AdminDashboard() {
     },
   });
 
-  const sendOtp = useMutation({
-    mutationFn: () => invokeMfa("send"),
-    onSuccess: () => toast.success("A verification code was sent to your superadmin email."),
-    onError: (error) => toast.error(error instanceof Error ? error.message : "Could not send code"),
-  });
-
-  const verifyOtp = useMutation({
-    mutationFn: () => invokeMfa("verify", otp),
-    onSuccess: async () => {
-      setOtp("");
-      await queryClient.invalidateQueries({ queryKey: ["admin-mfa", me?.id] });
-      toast.success("Superadmin session verified.");
-    },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "Code verification failed"),
-  });
-
   const setRole = useMutation({
     mutationFn: async (change: NonNullable<PendingRoleChange>) => {
       const { error } = await supabase.rpc("set_user_role", { p_user_id: change.user.user_id, p_role: change.role });
@@ -409,36 +378,6 @@ function AdminDashboard() {
             <h1 className="mt-4 text-3xl font-bold">Admin access required</h1>
             <p className="mt-2 text-muted-foreground">Your account is a standard user. Only an administrator can enable the admin dashboard.</p>
             <Button className="mt-6" variant="hero" onClick={() => navigate({ to: "/dashboard" })}>Return to user dashboard</Button>
-          </section>
-        </main>
-      </div>
-    );
-  }
-
-  if (isSuperadmin && (mfaQuery.isLoading || !mfaQuery.data)) {
-    return (
-      <div className="min-h-screen">
-        <AppNav />
-        <main className="mx-auto max-w-xl px-5 py-12">
-          <section className="panel space-y-5 p-7">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl border-2 border-foreground bg-accent"><MailCheck className="h-6 w-6" /></div>
-            <div>
-              <Badge variant="outline" className="mb-3 border-2 border-foreground">Superadmin verification</Badge>
-              <h1 className="text-3xl font-bold">Verify your email</h1>
-              <p className="mt-2 text-sm text-muted-foreground">Superadmin access requires a fresh email one-time code for this signed-in session. Verification expires after four hours.</p>
-            </div>
-            {mfaQuery.error && <ErrorBanner message="Could not check verification status. Confirm the admin-mfa function is deployed, then retry." />}
-            <Button variant="hero" className="w-full" disabled={sendOtp.isPending} onClick={() => sendOtp.mutate()}>
-              {sendOtp.isPending ? <Loader2 className="animate-spin" /> : <MailCheck />} Send email code
-            </Button>
-            <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); verifyOtp.mutate(); }}>
-              <Label htmlFor="admin-otp">6-digit code</Label>
-              <Input id="admin-otp" inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="[0-9]{6}" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} className="border-2 text-lg tracking-[0.3em]" />
-              <Button type="submit" className="w-full" disabled={otp.length !== 6 || verifyOtp.isPending}>
-                {verifyOtp.isPending ? <Loader2 className="animate-spin" /> : <Check />} Verify and continue
-              </Button>
-            </form>
-            <Button variant="ghost" className="w-full" onClick={() => navigate({ to: "/dashboard" })}><ArrowLeft /> Back to user dashboard</Button>
           </section>
         </main>
       </div>

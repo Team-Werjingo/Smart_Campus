@@ -1,6 +1,6 @@
 -- Run once in Supabase SQL Editor after the main schema and fixes.sql.
 -- This migration adds role-gated admin reads, one-time superadmin bootstrap support,
--- per-auth-session email OTP verification, and superadmin-only settings RPCs.
+-- and superadmin-only settings RPCs. Superadmins sign in with their normal password.
 
 alter table public.profiles
   add column if not exists role text not null default 'user';
@@ -16,18 +16,6 @@ create unique index if not exists profiles_single_superadmin
   on public.profiles ((role))
   where role = 'superadmin';
 
-create table if not exists public.admin_mfa_sessions (
-  user_id uuid not null references auth.users(id) on delete cascade,
-  session_id uuid not null,
-  verified_at timestamptz not null default now(),
-  expires_at timestamptz not null,
-  primary key (user_id, session_id)
-);
-
-alter table public.admin_mfa_sessions enable row level security;
-revoke all on public.admin_mfa_sessions from public, anon, authenticated;
-grant select, insert, update, delete on public.admin_mfa_sessions to service_role;
-
 create or replace function public.current_profile_role()
 returns text
 language sql
@@ -36,22 +24,6 @@ security definer
 set search_path = public, pg_temp
 as $$
   select role from public.profiles where id = auth.uid()
-$$;
-
-create or replace function public.has_admin_mfa()
-returns boolean
-language sql
-stable
-security definer
-set search_path = public, pg_temp
-as $$
-  select exists (
-    select 1
-    from public.admin_mfa_sessions m
-    where m.user_id = auth.uid()
-      and m.session_id::text = auth.jwt() ->> 'session_id'
-      and m.expires_at > now()
-  )
 $$;
 
 create or replace function public.is_admin()
@@ -64,7 +36,7 @@ as $$
   select coalesce(public.current_profile_role() in ('admin', 'superadmin'), false)
 $$;
 
-create or replace function public.is_superadmin_with_mfa()
+create or replace function public.is_superadmin()
 returns boolean
 language sql
 stable
@@ -72,7 +44,6 @@ security definer
 set search_path = public, pg_temp
 as $$
   select coalesce(public.current_profile_role() = 'superadmin', false)
-    and public.has_admin_mfa()
 $$;
 
 create or replace function public.can_access_admin_dashboard()
@@ -84,21 +55,23 @@ set search_path = public, pg_temp
 as $$
   select case public.current_profile_role()
     when 'admin' then true
-    when 'superadmin' then public.has_admin_mfa()
+    when 'superadmin' then true
     else false
   end
 $$;
 
 revoke all on function public.current_profile_role() from public, anon;
-revoke all on function public.has_admin_mfa() from public, anon;
 revoke all on function public.is_admin() from public, anon;
-revoke all on function public.is_superadmin_with_mfa() from public, anon;
+revoke all on function public.is_superadmin() from public, anon;
 revoke all on function public.can_access_admin_dashboard() from public, anon;
 grant execute on function public.current_profile_role() to authenticated;
-grant execute on function public.has_admin_mfa() to authenticated;
 grant execute on function public.is_admin() to authenticated;
-grant execute on function public.is_superadmin_with_mfa() to authenticated;
+grant execute on function public.is_superadmin() to authenticated;
 grant execute on function public.can_access_admin_dashboard() to authenticated;
+
+drop function if exists public.is_superadmin_with_mfa();
+drop function if exists public.has_admin_mfa();
+drop table if exists public.admin_mfa_sessions;
 
 -- Client users may only read their own profile and edit their display name.
 -- Role changes are only possible through set_user_role() below.
@@ -118,8 +91,8 @@ create policy profiles_update_self_name on public.profiles
   using (id = auth.uid())
   with check (id = auth.uid());
 
--- Admins can read the complete moderation/report/matching data set only after
--- authenticating as an authorized role; superadmins must also complete email OTP.
+-- Admins can read moderation/report/matching data after authenticating as an
+-- authorized role. Superadmins use the same password sign-in as other users.
 alter table public.lost_items enable row level security;
 alter table public.found_items enable row level security;
 alter table public.score_comparison enable row level security;
@@ -269,8 +242,8 @@ security definer
 set search_path = public, auth, pg_temp
 as $$
 begin
-  if not public.is_superadmin_with_mfa() then
-    raise exception 'Superadmin email verification is required';
+  if not public.is_superadmin() then
+    raise exception 'Superadmin access is required';
   end if;
 
   return query
@@ -288,8 +261,8 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  if not public.is_superadmin_with_mfa() then
-    raise exception 'Superadmin email verification is required';
+  if not public.is_superadmin() then
+    raise exception 'Superadmin access is required';
   end if;
   if p_role not in ('user', 'admin') then
     raise exception 'Role must be user or admin';
@@ -312,8 +285,8 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  if not public.is_superadmin_with_mfa() then
-    raise exception 'Superadmin email verification is required';
+  if not public.is_superadmin() then
+    raise exception 'Superadmin access is required';
   end if;
   if p_threshold is null or p_threshold < 0 or p_threshold > 1 then
     raise exception 'Threshold must be between 0 and 1';
