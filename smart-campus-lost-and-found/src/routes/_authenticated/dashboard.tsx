@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, Building2, Lock, Hand } from "lucide-react";
@@ -11,7 +11,14 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { MATCHES_PER_ITEM } from "@/lib/campus";
-import { loadConversations, shortText, signedUrls, timeAgo, type Conversation } from "@/lib/items";
+import {
+  getDismissedMatchKeys,
+  loadConversations,
+  shortText,
+  signedUrls,
+  timeAgo,
+  type Conversation,
+} from "@/lib/items";
 import { FoundHandIllustration, LostBackpackIllustration } from "@/components/CampusIllustrations";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
@@ -60,6 +67,21 @@ function Dashboard() {
   const [chat, setChat] = useState<OpenChat>(null);
   const [privateHints, setPrivateHints] = useState<Record<string, string>>({});
   const [savingHintId, setSavingHintId] = useState<string | null>(null);
+  const [dismissedMatches, setDismissedMatches] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!me?.id) {
+      setDismissedMatches([]);
+      return;
+    }
+
+    try {
+      setDismissedMatches(getDismissedMatchKeys(me.id));
+    } catch (error) {
+      console.error("Could not load dismissed matches", error);
+      toast.error("Could not load your dismissed matches from this browser.");
+    }
+  }, [me?.id]);
 
   async function savePrivateHint(event: React.FormEvent<HTMLFormElement>, foundId: string) {
     event.preventDefault();
@@ -201,7 +223,10 @@ function Dashboard() {
     (r) => r.type === "found" && r.keptWith === "finder",
   );
   const firstName = me?.full_name?.split(" ")[0];
-  const visibleMatches = matchesQ.data ?? [];
+  const dismissedMatchSet = new Set(dismissedMatches);
+  const visibleMatches = (matchesQ.data ?? []).filter(
+    (match) => !dismissedMatchSet.has(`${match.lost_id}:${match.found_id}`),
+  );
 
   function convTitle(c: Conversation) {
     return shortText(c.found?.description, 40, "Found item");

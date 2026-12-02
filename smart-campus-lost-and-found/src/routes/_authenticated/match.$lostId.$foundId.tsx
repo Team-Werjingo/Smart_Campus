@@ -1,4 +1,4 @@
-import { createFileRoute, Link, useParams } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -19,7 +19,7 @@ import { HandoverPanel } from "@/components/HandoverPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
-import { signedUrls, timeAgo } from "@/lib/items";
+import { dismissMatchForUser, signedUrls, timeAgo } from "@/lib/items";
 
 export const Route = createFileRoute("/_authenticated/match/$lostId/$foundId")({
   head: () => ({
@@ -80,6 +80,7 @@ async function verificationErrorMessage(error: unknown) {
 
 function MatchDetails() {
   const { lostId, foundId } = useParams({ from: "/_authenticated/match/$lostId/$foundId" });
+  const navigate = useNavigate();
   const { data: me } = useMe();
   const [verification, setVerification] = useState<
     | { screen: "challenge"; questions: string[]; answers: string[] }
@@ -89,6 +90,21 @@ function MatchDetails() {
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [showChat, setShowChat] = useState(false);
   const [decisionNote, setDecisionNote] = useState("");
+
+  function dismissMatch() {
+    if (!me) {
+      toast.error("Sign in again before dismissing this match.");
+      return;
+    }
+
+    try {
+      dismissMatchForUser(me.id, lostId, foundId);
+      void navigate({ to: "/dashboard" });
+    } catch (error) {
+      console.error("Could not dismiss suggested match", error);
+      toast.error("Could not remove this match from your dashboard.");
+    }
+  }
 
   async function beginVerification() {
     setVerificationBusy(true);
@@ -311,8 +327,13 @@ function MatchDetails() {
                       : "Claim match"}
                 </Button>
               ) : null}
-              <Button asChild variant="outline" className="w-full border-2 border-foreground">
-                <Link to="/dashboard">Not my item</Link>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full border-2 border-foreground"
+                onClick={dismissMatch}
+              >
+                Not my item
               </Button>
               <Button
                 type="button"

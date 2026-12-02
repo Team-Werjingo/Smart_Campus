@@ -29,6 +29,27 @@ export function shortText(text: string | null | undefined, max = 60, fallback = 
   return t.length > max ? `${t.slice(0, max).trim()}…` : t;
 }
 
+function dismissedMatchesStorageKey(userId: string) {
+  return `campus-found-dismissed-matches:${userId}`;
+}
+
+export function getDismissedMatchKeys(userId: string): string[] {
+  const saved = localStorage.getItem(dismissedMatchesStorageKey(userId));
+  if (!saved) return [];
+
+  const parsed: unknown = JSON.parse(saved);
+  if (!Array.isArray(parsed) || !parsed.every((key): key is string => typeof key === "string")) {
+    return [];
+  }
+  return parsed;
+}
+
+export function dismissMatchForUser(userId: string, lostId: string, foundId: string) {
+  const dismissed = new Set(getDismissedMatchKeys(userId));
+  dismissed.add(`${lostId}:${foundId}`);
+  localStorage.setItem(dismissedMatchesStorageKey(userId), JSON.stringify([...dismissed]));
+}
+
 export async function triggerMatching(
   type: "lost" | "found",
   id: string,

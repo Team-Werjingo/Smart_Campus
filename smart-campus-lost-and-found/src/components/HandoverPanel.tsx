@@ -200,12 +200,31 @@ export function HandoverPanel({
       {handoverQuery.isLoading ? (
         <div className="h-16 animate-pulse rounded-lg border border-foreground bg-muted" />
       ) : handoverQuery.isError ? (
-        <p
+        <div
           role="alert"
-          className="rounded-lg border border-destructive p-3 text-sm text-destructive"
+          className="space-y-2 rounded-lg border border-destructive p-3 text-sm text-destructive"
         >
-          Could not load handover details. Refresh this page and try again.
-        </p>
+          <p>Could not load handover details.</p>
+          <p>
+            {handoverQuery.error instanceof Error
+              ? handoverQuery.error.message
+              : "The request failed unexpectedly."}
+          </p>
+          <p className="text-muted-foreground">
+            If the error says the function does not exist, run{" "}
+            <code>supabase/handover-workflow.sql</code> in the Supabase SQL Editor after{" "}
+            <code>ownership-verification.sql</code>.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={handoverQuery.isFetching}
+            onClick={() => void handoverQuery.refetch()}
+          >
+            {handoverQuery.isFetching && <Loader2 className="animate-spin" />}
+            Retry
+          </Button>
+        </div>
       ) : handover?.status === "completed" ? (
         <div className="space-y-4">
           <div className="rounded-lg border border-[#2D6A4F] bg-[#2D6A4F]/10 p-4">
