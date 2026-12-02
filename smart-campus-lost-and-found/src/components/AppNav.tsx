@@ -64,14 +64,10 @@ export function AppNav({
   onInbox,
   onClaims,
   pendingClaimsCount = 0,
-  reportCount,
-  matchCount,
 }: {
   onInbox?: () => void;
   onClaims?: () => void;
   pendingClaimsCount?: number;
-  reportCount?: number;
-  matchCount?: number;
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -142,21 +138,26 @@ export function AppNav({
             href="#my-reports"
             className="rounded-full px-4 py-2 text-xs font-semibold hover:bg-muted"
           >
-            My Reports{reportCount === undefined ? "" : ` (${reportCount})`}
+            My Reports
           </a>
           <a
             href="#matches-section"
             className="rounded-full px-4 py-2 text-xs font-semibold hover:bg-muted"
           >
-            Matches{matchCount === undefined ? "" : ` (${matchCount})`}
+            Matches
           </a>
         </nav>
-        {location.pathname === "/dashboard" && (
-          <span className="hidden rounded-full border border-foreground/30 bg-background px-3 py-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-muted-foreground xl:inline-flex">
-            Main &amp; City Campus
-          </span>
-        )}
         <div className="flex items-center gap-2 sm:gap-3">
+          {onInbox && (
+            <button
+              type="button"
+              aria-label="Open messages"
+              onClick={onInbox}
+              className="relative flex h-10 w-10 items-center justify-center rounded-xl border-[1.5px] border-foreground bg-card shadow-[3px_3px_0_#181412] transition-transform hover:-translate-y-0.5"
+            >
+              <MessageCircle className="h-5 w-5" />
+            </button>
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label={
@@ -186,10 +187,6 @@ export function AppNav({
                   No ownership claims need review.
                 </div>
               )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={onInbox}>
-                <MessageCircle className="mr-2 h-4 w-4" /> Open messages
-              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
           <DropdownMenu>
