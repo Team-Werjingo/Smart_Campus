@@ -7,7 +7,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { IMAGE_BUCKET, triggerMatching } from "@/lib/items";
 import { imageEmbedding, textEmbedding } from "@/lib/clip";
 import { compressImage, MAX_COMPRESSED_IMAGE_BYTES } from "@/lib/image-compression";
-import { CAMPUS_LOCATIONS } from "@/lib/campus";
+import {
+  CAMPUS_LOCATIONS_BY_CAMPUS,
+  formatCampusLocation,
+  type CampusName,
+} from "@/lib/campus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,6 +32,7 @@ export function ReportForm({ kind }: { kind: Kind }) {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [description, setDescription] = useState("");
+  const [campus, setCampus] = useState<CampusName>("Main Campus");
   const [location, setLocation] = useState("");
   const [when, setWhen] = useState("");
   const [keptWith, setKeptWith] = useState<KeptWith>("finder");
@@ -73,6 +78,7 @@ export function ReportForm({ kind }: { kind: Kind }) {
     if (kind === "found" && !file) { toast.error("A photo is required for found items"); return; }
     if (kind === "lost" && !description.trim()) { toast.error("Please describe the item"); return; }
     if (!location.trim()) { toast.error("Please tell us where"); return; }
+    const reportLocation = formatCampusLocation(campus, location.trim());
     setBusy(true);
     try {
       const { data: auth } = await supabase.auth.getUser();
@@ -96,7 +102,7 @@ export function ReportForm({ kind }: { kind: Kind }) {
             user_id: userId,
             description: description.trim(),
             photo_path: photoPath,
-            lost_location: location.trim(),
+            lost_location: reportLocation,
             date_lost: reportDate,
           })
           .select("id")
@@ -111,7 +117,7 @@ export function ReportForm({ kind }: { kind: Kind }) {
             user_id: userId,
             photo_path: photoPath,
             description: description.trim() || null,
-            found_location: location.trim(),
+            found_location: reportLocation,
             date_found: reportDate,
             time_found: reportDate,
             kept_with: keptWith,
@@ -198,6 +204,25 @@ export function ReportForm({ kind }: { kind: Kind }) {
           </div>
           <div className="grid gap-5 sm:grid-cols-2">
             <div className="space-y-1.5">
+              <Label htmlFor="campus">Campus</Label>
+              <select
+                id="campus"
+                required
+                value={campus}
+                onChange={(e) => {
+                  const nextCampus = e.target.value;
+                  if (nextCampus !== "Main Campus" && nextCampus !== "City Campus") return;
+                  setCampus(nextCampus);
+                  setLocation("");
+                }}
+                className="h-10 w-full rounded-md border-2 border-foreground bg-background px-3 text-sm text-foreground"
+              >
+                {Object.keys(CAMPUS_LOCATIONS_BY_CAMPUS).map((campusName) => (
+                  <option key={campusName} value={campusName}>{campusName}</option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
               <Label htmlFor="loc">{isFound ? "Where did you find it?" : "Where did you lose it?"}</Label>
               <select
                 id="loc"
@@ -206,8 +231,8 @@ export function ReportForm({ kind }: { kind: Kind }) {
                 onChange={(e) => setLocation(e.target.value)}
                 className="h-10 w-full rounded-md border-2 border-foreground bg-background px-3 text-sm text-foreground"
               >
-                <option value="" disabled>Select a campus location</option>
-                {CAMPUS_LOCATIONS.map((campusLocation) => (
+                <option value="" disabled>Select a location</option>
+                {CAMPUS_LOCATIONS_BY_CAMPUS[campus].map((campusLocation) => (
                   <option key={campusLocation} value={campusLocation}>{campusLocation}</option>
                 ))}
               </select>
