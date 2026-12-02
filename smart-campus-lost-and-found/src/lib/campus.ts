@@ -9,8 +9,8 @@ export function isCampusEmail(email: string) {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-// Max matches shown per lost item on the dashboard.
-export const MATCHES_PER_ITEM = 3;
+// Max ranked matches shown per lost item on the dashboard.
+export const MATCHES_PER_ITEM = 5;
 
 export const CAMPUS_LOCATIONS = [
   "Tabba Academic Block",
