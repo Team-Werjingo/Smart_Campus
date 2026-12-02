@@ -54,6 +54,15 @@ type MatchRow = {
   } | null;
 };
 
+type PendingOwnershipClaim = {
+  lost_id: string;
+  found_id: string;
+  claimant_name: string;
+  lost_description: string | null;
+  found_description: string | null;
+  created_at: string;
+};
+
 type OpenChat = { lostId: string; foundId: string; title: string } | null;
 
 function Dashboard() {
@@ -133,6 +142,17 @@ function Dashboard() {
     queryKey: ["conversations", me?.id],
     enabled: !!me,
     queryFn: loadConversations,
+  });
+
+  const pendingClaimsQ = useQuery({
+    queryKey: ["pending-ownership-claims", me?.id],
+    enabled: !!me,
+    refetchInterval: 30_000,
+    queryFn: async (): Promise<PendingOwnershipClaim[]> => {
+      const { data, error } = await supabase.rpc("list_pending_ownership_claims");
+      if (error) throw error;
+      return (data ?? []) as PendingOwnershipClaim[];
+    },
   });
 
   const reportsQ = useQuery({
@@ -354,6 +374,45 @@ function Dashboard() {
               </div>
             )}
           </section>
+
+          {pendingClaimsQ.isError && (
+            <section role="alert" className="panel p-4 text-sm text-destructive">
+              Could not load ownership claims to review. Refresh the page and try again.
+            </section>
+          )}
+          {(pendingClaimsQ.data?.length ?? 0) > 0 && (
+            <section>
+              <h2 className="mb-4 text-2xl font-bold">Ownership claims to review</h2>
+              <div className="panel divide-y-2 divide-foreground">
+                {pendingClaimsQ.data!.map((claim) => (
+                  <div
+                    key={`${claim.lost_id}-${claim.found_id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 p-4"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold">{claim.claimant_name} claims this item</div>
+                      <div className="truncate text-sm text-muted-foreground">
+                        {shortText(claim.found_description, 50, "Your found item")}
+                        {" · "}
+                        Lost report: {shortText(claim.lost_description, 50, "Lost item")}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {timeAgo(claim.created_at)}
+                      </div>
+                    </div>
+                    <Button asChild variant="ink" size="sm">
+                      <Link
+                        to="/match/$lostId/$foundId"
+                        params={{ lostId: claim.lost_id, foundId: claim.found_id }}
+                      >
+                        Review claim <ArrowRight />
+                      </Link>
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {hasKeptFound && (
             <section>

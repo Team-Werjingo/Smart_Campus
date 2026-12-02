@@ -6,10 +6,12 @@ import {
   ArrowLeft,
   Building2,
   Clock,
+  Check,
   MapPin,
   MessageCircle,
   ShieldAlert,
   Sparkles,
+  X,
 } from "lucide-react";
 import { AppNav, useMe } from "@/components/AppNav";
 import { ChatThread } from "@/components/ChatThread";
@@ -45,11 +47,22 @@ type MatchDetailsData = {
     photo_path: string | null;
     found_location: string;
     date_found: string;
+    user_id: string;
     kept_with: string;
     status: string;
   };
   lostPhoto: string | null;
   foundPhoto: string | null;
+};
+
+type ClaimStatus = "pending" | "awaiting_finder" | "verified" | "rejected";
+type FinderClaim = {
+  claimant_name: string;
+  questions: string[];
+  claimant_answers: string[] | null;
+  status: ClaimStatus;
+  decision_note: string | null;
+  created_at: string;
 };
 
 async function verificationErrorMessage(error: unknown) {
@@ -68,12 +81,13 @@ function MatchDetails() {
   const { lostId, foundId } = useParams({ from: "/_authenticated/match/$lostId/$foundId" });
   const { data: me } = useMe();
   const [verification, setVerification] = useState<
-    | { screen: "challenge"; questions: string[]; answers: string[]; attemptsLeft: number }
-    | { screen: "result"; status: "pending" | "verified" | "locked"; attemptsLeft: number }
+    | { screen: "challenge"; questions: string[]; answers: string[] }
+    | { screen: "result"; status: Exclude<ClaimStatus, "pending">; decisionNote?: string | null }
     | null
   >(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [showChat, setShowChat] = useState(false);
+  const [decisionNote, setDecisionNote] = useState("");
 
   async function beginVerification() {
     setVerificationBusy(true);
@@ -83,9 +97,9 @@ function MatchDetails() {
       });
       if (error) throw error;
       const response = data as {
-        status: "pending" | "verified" | "locked";
+        status: ClaimStatus;
         questions?: string[];
-        attempts_left: number;
+        decision_note?: string | null;
       };
       if (response.status === "pending") {
         if (!Array.isArray(response.questions) || response.questions.length !== 3) {
@@ -95,13 +109,12 @@ function MatchDetails() {
           screen: "challenge",
           questions: response.questions,
           answers: ["", "", ""],
-          attemptsLeft: response.attempts_left,
         });
       } else {
         setVerification({
           screen: "result",
           status: response.status,
-          attemptsLeft: response.attempts_left,
+          decisionNote: response.decision_note ?? null,
         });
       }
     } catch (error) {
@@ -132,13 +145,17 @@ function MatchDetails() {
       });
       if (error) throw error;
       const response = data as {
-        status: "pending" | "verified" | "locked";
-        attempts_left: number;
+        status: ClaimStatus;
+        decision_note?: string | null;
       };
+      if (response.status === "pending") {
+        await beginVerification();
+        return;
+      }
       setVerification({
         screen: "result",
         status: response.status,
-        attemptsLeft: response.attempts_left,
+        decisionNote: response.decision_note ?? null,
       });
     } catch (error) {
       console.error("Could not submit ownership verification", error);
@@ -157,17 +174,18 @@ function MatchDetails() {
         .select(
           `score,
           lost:lost_items!inner(id, description, photo_path, lost_location, date_lost, user_id, status),
-          found:found_items!inner(id, description, photo_path, found_location, date_found, kept_with, status)`,
+          found:found_items!inner(id, description, photo_path, found_location, date_found, user_id, kept_with, status)`,
         )
         .eq("lost_id", lostId)
         .eq("found_id", foundId)
-        .eq("lost.user_id", me!.id)
-        .eq("lost.status", "open")
         .maybeSingle();
       if (error) throw error;
       if (!data) throw new Error("This suggested match is no longer available.");
 
       const row = data as unknown as Omit<MatchDetailsData, "lostPhoto" | "foundPhoto">;
+      if (row.lost.user_id !== me!.id && row.found.user_id !== me!.id) {
+        throw new Error("You do not have access to this match.");
+      }
       const photoUrls = await signedUrls([row.lost.photo_path, row.found.photo_path]);
       return {
         ...row,
@@ -178,7 +196,45 @@ function MatchDetails() {
   });
 
   const match = matchQ.data;
+  const isFinder = !!me && !!match && match.found.user_id === me.id;
+  const finderClaimQ = useQuery({
+    queryKey: ["finder-ownership-claim", lostId, foundId, me?.id],
+    enabled: isFinder,
+    queryFn: async (): Promise<FinderClaim | null> => {
+      const { data, error } = await supabase.rpc("get_ownership_claim_for_finder", {
+        p_lost_id: lostId,
+        p_found_id: foundId,
+      });
+      if (error) throw error;
+      return ((data ?? [])[0] as FinderClaim | undefined) ?? null;
+    },
+  });
+  const finderClaim = finderClaimQ.data;
+  const chatUnlocked = isFinder
+    ? finderClaim?.status === "verified"
+    : verification?.screen === "result" && verification.status === "verified";
   const score = match ? Math.round(Number(match.score) * 100) : null;
+
+  async function reviewClaim(approve: boolean) {
+    setVerificationBusy(true);
+    try {
+      const { error } = await supabase.rpc("review_ownership_claim", {
+        p_lost_id: lostId,
+        p_found_id: foundId,
+        p_approve: approve,
+        p_decision_note: approve ? null : decisionNote.trim() || null,
+      });
+      if (error) throw error;
+      await finderClaimQ.refetch();
+      if (approve) setShowChat(true);
+      toast.success(approve ? "Claim approved. Chat is now open." : "Claim declined.");
+    } catch (error) {
+      console.error("Could not review ownership claim", error);
+      toast.error(error instanceof Error ? error.message : "Could not review this claim.");
+    } finally {
+      setVerificationBusy(false);
+    }
+  }
 
   return (
     <div className="min-h-screen">
@@ -205,14 +261,14 @@ function MatchDetails() {
           <div className="space-y-5">
             <section className="grid gap-5 md:grid-cols-2">
               <ItemDetails
-                title="Your lost item"
+                title={isFinder ? "Claimant's lost item" : "Your lost item"}
                 photo={match.lostPhoto}
                 description={match.lost.description}
                 location={match.lost.lost_location}
                 date={match.lost.date_lost}
               />
               <ItemDetails
-                title="Suggested found item"
+                title={isFinder ? "Your found item" : "Suggested found item"}
                 photo={match.foundPhoto}
                 description={match.found.description}
                 location={match.found.found_location}
@@ -237,16 +293,23 @@ function MatchDetails() {
                   <Building2 className="h-4 w-4 shrink-0" /> This item is at the Lost & Found
                   Office.
                 </div>
-              ) : (
+              ) : !isFinder ? (
                 <Button
                   variant="ink"
                   className="w-full"
                   disabled={verificationBusy}
                   onClick={() => void beginVerification()}
                 >
-                  <MessageCircle /> {verificationBusy ? "Loading…" : "Claim match"}
+                  <MessageCircle />
+                  {verificationBusy
+                    ? "Loading…"
+                    : verification?.screen === "result"
+                      ? verification.status === "awaiting_finder"
+                        ? "Refresh claim status"
+                        : "View claim decision"
+                      : "Claim match"}
                 </Button>
-              )}
+              ) : null}
               <Button asChild variant="outline" className="w-full border-2 border-foreground">
                 <Link to="/dashboard">Not my item</Link>
               </Button>
@@ -261,14 +324,102 @@ function MatchDetails() {
               </Button>
             </section>
 
-            {verification?.screen === "challenge" && (
+            {isFinder && (
+              <section className="panel space-y-4 p-5">
+                <h2 className="border-b-2 border-foreground pb-2 text-2xl font-bold">
+                  Ownership claim review
+                </h2>
+                {finderClaimQ.isLoading ? (
+                  <p className="text-sm text-muted-foreground">Loading claim…</p>
+                ) : finderClaimQ.isError ? (
+                  <p role="alert" className="text-sm text-destructive">
+                    Could not load the claim. Please refresh and try again.
+                  </p>
+                ) : !finderClaim ? (
+                  <p className="text-sm text-muted-foreground">
+                    No ownership claim has been submitted for this item yet.
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-sm">
+                      Claim submitted by <strong>{finderClaim.claimant_name}</strong>.
+                    </p>
+                    {finderClaim.status === "awaiting_finder" && (
+                      <>
+                        <div className="space-y-3 rounded-lg border-2 border-foreground p-4">
+                          {finderClaim.questions.map((question, index) => (
+                            <div key={`${index}-${question}`} className="space-y-1">
+                              <p className="text-sm font-semibold">Q{index + 1}: {question}</p>
+                              <p className="rounded-md bg-muted p-2 text-sm">
+                                {finderClaim.claimant_answers?.[index] || "No answer provided"}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                        <label className="block space-y-1 text-sm">
+                          <span>Optional note to the claimant if you decline</span>
+                          <textarea
+                            maxLength={500}
+                            value={decisionNote}
+                            onChange={(event) => setDecisionNote(event.target.value)}
+                            className="min-h-20 w-full rounded-md border-2 border-foreground bg-background p-2"
+                            placeholder="Explain what detail did not match."
+                          />
+                        </label>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <Button
+                            type="button"
+                            variant="ink"
+                            disabled={verificationBusy}
+                            onClick={() => void reviewClaim(true)}
+                          >
+                            <Check /> {verificationBusy ? "Saving…" : "Approve claim"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={verificationBusy}
+                            onClick={() => void reviewClaim(false)}
+                          >
+                            <X /> Decline claim
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                    {finderClaim.status === "verified" && (
+                      <div className="rounded-lg border-2 border-foreground p-4 font-medium">
+                        You approved this claim. Chat is unlocked.
+                      </div>
+                    )}
+                    {finderClaim.status === "rejected" && (
+                      <div className="rounded-lg border-2 border-foreground p-4">
+                        You declined this claim.
+                        {finderClaim.decision_note && (
+                          <p className="mt-2 text-sm text-muted-foreground">
+                            Note to claimant: {finderClaim.decision_note}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {finderClaim.status === "verified" && (
+                      <Button variant="ink" className="w-full" onClick={() => setShowChat(true)}>
+                        <MessageCircle /> Open chat
+                      </Button>
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+
+            {!isFinder && verification?.screen === "challenge" && (
               <section className="panel space-y-4 p-5">
                 <p className="rounded-lg border-2 border-dashed border-foreground p-3 text-sm">
-                  Contact details stay hidden until ownership is verified.
+                  Your answers will be sent to the finder. They decide whether to approve your
+                  claim; AI does not make the ownership decision.
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  The found-item photo, finder-only clue, and your answers are sent to Google Gemini
-                  for verification. Free-tier content may be used by Google to improve its services.
+                  Groq generates the questions using the found-item photo and the finder&apos;s
+                  private clue. Your answers are shared with the finder for review.
                 </p>
                 <h2 className="border-b-2 border-foreground pb-2 text-2xl font-bold">
                   Verify ownership
@@ -303,49 +454,48 @@ function MatchDetails() {
                       />
                     </label>
                   ))}
-                  <p className="text-sm">Attempts left: {verification.attemptsLeft} of 3</p>
                   <Button
                     type="submit"
                     variant="outline"
                     className="w-full border-2 border-foreground"
                     disabled={verificationBusy}
                   >
-                    {verificationBusy ? "Checking…" : "Submit answers"}
+                    {verificationBusy ? "Submitting…" : "Send answers to finder"}
                   </Button>
                   <p className="text-xs italic text-muted-foreground">
-                    Correct answers are never shown.
+                    Your answers will be shared with the finder; the private clue and answer key
+                    remain hidden.
                   </p>
                 </form>
               </section>
             )}
 
-            {verification?.screen === "result" && (
+            {!isFinder && verification?.screen === "result" && (
               <section aria-live="polite" className="panel space-y-3 p-5">
-                <h2 className="text-2xl font-bold">Verification result</h2>
+                <h2 className="text-2xl font-bold">Claim status</h2>
                 {verification.status === "verified" ? (
                   <>
                     <div className="rounded-lg border-2 border-foreground p-4 font-medium">
-                      Passed: ownership verified. Contact is now unlocked.
+                      The finder approved your claim. Chat is now unlocked.
                     </div>
                     <Button variant="ink" className="w-full" onClick={() => setShowChat(true)}>
                       <MessageCircle /> Open chat
                     </Button>
                   </>
+                ) : verification.status === "awaiting_finder" ? (
+                  <div className="rounded-lg border-2 border-foreground p-4">
+                    Your answers were sent to the finder. Chat will open if they approve the claim.
+                    Check this match again later for an update.
+                  </div>
                 ) : (
                   <>
                     <div className="rounded-lg border-2 border-foreground p-4">
-                      Failed: we could not verify ownership. Contact stays hidden.
+                      The finder did not approve this claim. Chat remains locked.
                     </div>
-                    <p className="text-sm">Attempts left: {verification.attemptsLeft} of 3</p>
-                    {verification.attemptsLeft > 0 && (
-                      <Button
-                        variant="outline"
-                        className="w-full border-2 border-foreground"
-                        onClick={() => void beginVerification()}
-                        disabled={verificationBusy}
-                      >
-                        Try again
-                      </Button>
+                    {verification.decisionNote && (
+                      <p className="text-sm text-muted-foreground">
+                        Finder&apos;s note: {verification.decisionNote}
+                      </p>
                     )}
                   </>
                 )}
@@ -353,8 +503,7 @@ function MatchDetails() {
             )}
 
             {showChat &&
-              verification?.screen === "result" &&
-              verification.status === "verified" &&
+              chatUnlocked &&
               me &&
               match.found.kept_with === "finder" && (
                 <section className="panel flex h-[28rem] flex-col p-5">

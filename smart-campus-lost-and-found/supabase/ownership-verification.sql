@@ -1,4 +1,5 @@
 -- Run in Supabase SQL Editor after fixes.sql and the main application schema.
+-- Re-run this file when upgrading an existing deployment to finder-reviewed claims.
 
 create table if not exists public.found_item_verification_hints (
   found_id uuid primary key references public.found_items(id) on delete cascade,
@@ -16,12 +17,41 @@ create table if not exists public.ownership_verifications (
   claimant_id uuid not null references auth.users(id) on delete cascade,
   questions jsonb not null,
   answer_key jsonb not null,
+  claimant_answers jsonb,
   attempts integer not null default 0 check (attempts between 0 and 3),
   status text not null default 'pending'
-    check (status in ('pending', 'verified', 'locked')),
+    check (status in ('pending', 'awaiting_finder', 'verified', 'rejected', 'locked')),
+  decision_note text check (decision_note is null or char_length(decision_note) <= 500),
+  reviewed_at timestamptz,
   created_at timestamptz not null default now(),
   primary key (lost_id, found_id)
 );
+
+alter table public.ownership_verifications
+  add column if not exists claimant_answers jsonb,
+  add column if not exists decision_note text,
+  add column if not exists reviewed_at timestamptz;
+
+alter table public.ownership_verifications
+  drop constraint if exists ownership_verifications_status_check;
+alter table public.ownership_verifications
+  add constraint ownership_verifications_status_check
+  check (status in ('pending', 'awaiting_finder', 'verified', 'rejected', 'locked'));
+alter table public.ownership_verifications
+  drop constraint if exists ownership_verifications_decision_note_check;
+alter table public.ownership_verifications
+  add constraint ownership_verifications_decision_note_check
+  check (decision_note is null or char_length(decision_note) <= 500);
+
+update public.ownership_verifications
+set status = 'pending',
+    attempts = 0,
+    claimant_answers = null,
+    decision_note = null,
+    reviewed_at = null
+where status in ('verified', 'locked')
+  and claimant_answers is null
+  and reviewed_at is null;
 
 alter table public.ownership_verifications enable row level security;
 revoke all on public.ownership_verifications from public, anon, authenticated;
@@ -51,7 +81,7 @@ begin
   if exists (
     select 1 from public.ownership_verifications
     where found_id = p_found_id
-      and (status in ('verified', 'locked') or attempts > 0)
+      and (status in ('awaiting_finder', 'verified', 'rejected', 'locked') or attempts > 0)
   ) then
     raise exception 'A private clue cannot be changed after verification attempts begin';
   end if;
@@ -71,59 +101,112 @@ revoke all on function public.set_found_item_verification_hint(uuid, text)
 grant execute on function public.set_found_item_verification_hint(uuid, text)
   to authenticated;
 
-create or replace function public.record_ownership_attempt(
+drop function if exists public.record_ownership_attempt(uuid, uuid, uuid, boolean);
+
+create or replace function public.list_pending_ownership_claims()
+returns table (
+  lost_id uuid,
+  found_id uuid,
+  claimant_name text,
+  lost_description text,
+  found_description text,
+  created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select ov.lost_id,
+         ov.found_id,
+         coalesce(p.full_name, 'Lost item claimant'),
+         li.description,
+         fi.description,
+         ov.created_at
+  from public.ownership_verifications ov
+  join public.found_items fi on fi.id = ov.found_id
+  join public.lost_items li on li.id = ov.lost_id
+  left join public.profiles p on p.id = ov.claimant_id
+  where fi.user_id = auth.uid()
+    and ov.status = 'awaiting_finder'
+  order by ov.created_at desc
+$$;
+
+create or replace function public.get_ownership_claim_for_finder(
+  p_lost_id uuid,
+  p_found_id uuid
+)
+returns table (
+  claimant_name text,
+  questions jsonb,
+  claimant_answers jsonb,
+  status text,
+  decision_note text,
+  created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select coalesce(p.full_name, 'Lost item claimant'),
+         ov.questions,
+         ov.claimant_answers,
+         ov.status,
+         ov.decision_note,
+         ov.created_at
+  from public.ownership_verifications ov
+  join public.found_items fi on fi.id = ov.found_id
+  left join public.profiles p on p.id = ov.claimant_id
+  where ov.lost_id = p_lost_id
+    and ov.found_id = p_found_id
+    and fi.user_id = auth.uid()
+$$;
+
+create or replace function public.review_ownership_claim(
   p_lost_id uuid,
   p_found_id uuid,
-  p_claimant_id uuid,
-  p_passed boolean
+  p_approve boolean,
+  p_decision_note text default null
 )
-returns table (attempts integer, status text)
+returns text
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as $$
 declare
-  v_attempts integer;
   v_status text;
 begin
-  select ov.attempts, ov.status
-  into v_attempts, v_status
-  from ownership_verifications ov
-  where ov.lost_id = p_lost_id
-    and ov.found_id = p_found_id
-    and ov.claimant_id = p_claimant_id
-  for update;
-
-  if not found then
-    raise exception 'Verification challenge not found';
+  if p_decision_note is not null and char_length(trim(p_decision_note)) > 500 then
+    raise exception 'Decision note must be 500 characters or fewer';
   end if;
 
-  if v_status = 'verified' or v_status = 'locked' then
-    return query select v_attempts, v_status;
-    return;
-  end if;
-
-  v_attempts := v_attempts + 1;
-  v_status := case
-    when p_passed then 'verified'
-    when v_attempts >= 3 then 'locked'
-    else 'pending'
-  end;
-
-  update ownership_verifications ov
-  set attempts = v_attempts, status = v_status
+  update public.ownership_verifications ov
+  set status = case when p_approve then 'verified' else 'rejected' end,
+      decision_note = case when p_approve then null else nullif(trim(p_decision_note), '') end,
+      reviewed_at = now()
+  from public.found_items fi
   where ov.lost_id = p_lost_id
     and ov.found_id = p_found_id
-    and ov.claimant_id = p_claimant_id;
+    and ov.status = 'awaiting_finder'
+    and fi.id = ov.found_id
+    and fi.user_id = auth.uid()
+  returning ov.status into v_status;
 
-  return query select v_attempts, v_status;
+  if v_status is null then
+    raise exception 'No pending ownership claim found or you are not its finder';
+  end if;
+
+  return v_status;
 end;
 $$;
 
-revoke all on function public.record_ownership_attempt(uuid, uuid, uuid, boolean)
-  from public, anon, authenticated;
-grant execute on function public.record_ownership_attempt(uuid, uuid, uuid, boolean)
-  to service_role;
+revoke all on function public.list_pending_ownership_claims() from public, anon;
+revoke all on function public.get_ownership_claim_for_finder(uuid, uuid) from public, anon;
+revoke all on function public.review_ownership_claim(uuid, uuid, boolean, text) from public, anon;
+grant execute on function public.list_pending_ownership_claims() to authenticated;
+grant execute on function public.get_ownership_claim_for_finder(uuid, uuid) to authenticated;
+grant execute on function public.review_ownership_claim(uuid, uuid, boolean, text) to authenticated;
 
 create or replace function public.can_access_verified_match(
   p_lost_id uuid,

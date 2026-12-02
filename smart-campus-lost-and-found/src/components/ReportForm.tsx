@@ -308,7 +308,7 @@ export function ReportForm({ kind }: { kind: Kind }) {
                 placeholder="A detail only the owner is likely to know, such as a mark on the back or a specific item inside. This is hidden from other users."
               />
               <p className="text-xs text-muted-foreground">
-                Gemini uses this clue and the photo to create questions. It is not shown to
+                Groq uses this clue and the photo to create questions. It is not shown to
                 claimants.
               </p>
             </div>

@@ -97,9 +97,11 @@ where singleton = true;
 
 The match-details screen can verify a lost-item claimant using the found-item
 photo and a finder-provided private ownership clue. The claimant answers three
-AI-generated questions; the private clue and expected answers stay in
-server-only tables, and row-level security blocks chat until the claimant
-passes. Each match allows three submissions. Finders enter the private clue
+AI-generated questions; their answers are sent to the finder for manual review.
+The finder can approve or decline the claim and optionally explain a decline.
+The private clue, expected answers, and submitted answers stay in server-only
+tables, and row-level security blocks chat until the finder approves. Finders
+enter the private clue
 when reporting an item or from the found report in **Your reports** on the
 dashboard. Existing found reports need a clue added before verification works.
 
@@ -107,26 +109,27 @@ To enable it:
 
 1. Run `supabase/ownership-verification.sql` in the Supabase SQL Editor after
    the main schema and `supabase/fixes.sql`.
-2. Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey)
+2. Create a Groq API key in [GroqCloud](https://console.groq.com/keys)
    and add it as a Supabase Edge Function secret. Do not put it in `.env`,
    `VITE_*` variables, or browser code:
    ```sh
-   supabase secrets set GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+   supabase secrets set GROQ_API_KEY=YOUR_GROQ_API_KEY
    ```
 3. Deploy the function; it validates the caller's Supabase access token itself:
    ```sh
    supabase functions deploy ownership-verification --no-verify-jwt
    ```
 
-The function uses Google's `gemini-3.8-flash` model. Google currently lists
-free-tier input and output for this model, subject to project quotas and
-availability. On Google's free tier, submitted content may be used to improve
-Google products. The verification screen discloses that the found-item photo,
-private clue, and claimant answers are sent to Gemini. Check Google's current
-[pricing](https://ai.google.dev/gemini-api/docs/pricing) and
-[terms](https://ai.google.dev/gemini-api/docs/terms) before enabling this for
-real users. If a free-tier request limit is reached, verification reports an
-error and does not consume an attempt.
+The function uses Groq's vision-capable `qwen/qwen3.8-27b` model with JSON
+output to generate questions. Groq offers low-latency inference and
+account-dependent rate limits; availability and free usage depend on the
+current Groq plan and your organization's limits. The verification screen
+discloses that the found-item photo and private clue are sent to Groq. The
+claimant's submitted answers are shown only to the finder for review. Review Groq's
+[model documentation](https://console.groq.com/docs/vision) and
+[rate limits](https://console.groq.com/docs/rate-limits) before enabling this
+for real users. Request-limit errors do not consume an attempt, and temporary
+provider-unavailable responses are retried briefly.
 
 ## Deploy to Netlify
 

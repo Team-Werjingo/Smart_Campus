@@ -6,11 +6,21 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const GEMINI_MODEL = "gemini-3.8-flash";
+const GROQ_MODEL = "qwen/qwen3.8-27b";
 const QUESTION_COUNT = 3;
+const MAX_PROVIDER_UNAVAILABLE_RETRIES = 2;
 
 type Question = { question: string; answer: string; alternatives: string[] };
 type Action = "challenge" | "submit";
+
+class ProviderRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
 
 function reply(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -46,45 +56,82 @@ function asBase64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
-async function geminiJson(
+async function groqJson(
   apiKey: string,
   prompt: string,
   image?: { mimeType: string; data: string },
 ) {
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              ...(image ? [{ inline_data: { mime_type: image.mimeType, data: image.data } }] : []),
-              { text: prompt },
-            ],
-          },
-        ],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
-      }),
-    },
-  );
-  if (!response.ok) {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetch(
+      "https://api.groq.com/openai/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: GROQ_MODEL,
+          messages: [
+            {
+              role: "user",
+              content: [
+                ...(image
+                  ? [
+                      {
+                        type: "image_url",
+                        image_url: {
+                          url: `data:${image.mimeType};base64,${image.data}`,
+                        },
+                      },
+                    ]
+                  : []),
+                { type: "text", text: prompt },
+              ],
+            },
+          ],
+          response_format: { type: "json_object" },
+          temperature: 0.1,
+          max_completion_tokens: 1200,
+        }),
+      },
+    );
+
+    if (response.ok) {
+      const result = await response.json();
+      const text = result?.choices?.[0]?.message?.content;
+      if (typeof text !== "string") {
+        throw new Error("Groq returned an empty verification response");
+      }
+      return JSON.parse(text) as unknown;
+    }
+
     const detail = await response.text();
-    console.error("Gemini request failed", response.status, detail);
-    throw new Error(
-      response.status === 429
-        ? "Verification is temporarily at its free-tier request limit. Please try again later."
-        : "Could not generate or check verification answers.",
+    console.error("Groq request failed", response.status, detail);
+    if (
+      (response.status === 502 || response.status === 503 || response.status === 504) &&
+      attempt < MAX_PROVIDER_UNAVAILABLE_RETRIES
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+      continue;
+    }
+    if (response.status === 429) {
+      throw new ProviderRequestError(
+        "Verification is temporarily at Groq's request limit. Please try again later.",
+        429,
+      );
+    }
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      throw new ProviderRequestError(
+        "The AI service is temporarily busy. Please try ownership verification again in a minute.",
+        response.status,
+      );
+    }
+    throw new ProviderRequestError(
+      "Could not generate or check verification answers. Please check the function logs.",
+      502,
     );
   }
-
-  const result = await response.json();
-  const text = result?.candidates?.[0]?.content?.parts?.find(
-    (part: { text?: unknown }) => typeof part.text === "string",
-  )?.text;
-  if (typeof text !== "string") throw new Error("Gemini returned an empty verification response");
-  return JSON.parse(text) as unknown;
 }
 
 Deno.serve(async (request) => {
@@ -100,11 +147,11 @@ Deno.serve(async (request) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    const geminiApiKey = Deno.env.get("GEMINI_API_KEY");
+    const groqApiKey = Deno.env.get("GROQ_API_KEY");
     if (!supabaseUrl || !anonKey || !serviceRoleKey) {
       throw new Error("Supabase function environment is incomplete");
     }
-    if (!geminiApiKey) return reply({ error: "Gemini verification is not configured yet." }, 503);
+    if (!groqApiKey) return reply({ error: "Groq verification is not configured yet." }, 503);
 
     const token = authorization.slice("Bearer ".length);
     const authClient = createClient(supabaseUrl, anonKey, {
@@ -148,7 +195,7 @@ Deno.serve(async (request) => {
       .from("score_comparison")
       .select(
         `lost:lost_items!inner(id, user_id, status),
-        found:found_items!inner(id, photo_path, status, kept_with)`,
+        found:found_items!inner(id, user_id, photo_path, status, kept_with)`,
       )
       .eq("lost_id", input.lost_id)
       .eq("found_id", input.found_id)
@@ -158,7 +205,13 @@ Deno.serve(async (request) => {
 
     const row = match as unknown as {
       lost: { id: string; user_id: string; status: string };
-      found: { id: string; photo_path: string | null; status: string; kept_with: string };
+      found: {
+        id: string;
+        user_id: string;
+        photo_path: string | null;
+        status: string;
+        kept_with: string;
+      };
     };
     if (row.lost.user_id !== authData.user.id) {
       return reply(
@@ -182,12 +235,16 @@ Deno.serve(async (request) => {
     };
     let { data: verification, error: verificationError } = await admin
       .from("ownership_verifications")
-      .select("questions, answer_key, attempts, status")
+      .select("questions, answer_key, claimant_answers, attempts, status, decision_note")
       .eq("lost_id", input.lost_id)
       .eq("found_id", input.found_id)
       .eq("claimant_id", authData.user.id)
       .maybeSingle();
     if (verificationError) throw verificationError;
+
+    if (action === "submit" && !verification) {
+      return reply({ error: "Load the ownership questions before submitting answers." }, 409);
+    }
 
     if (!verification) {
       const { data: privateHint, error: hintError } = await admin
@@ -212,8 +269,8 @@ Deno.serve(async (request) => {
       if (!image) throw new Error("Could not load the found-item photo");
 
       const imageBytes = new Uint8Array(await image.arrayBuffer());
-      const generated = (await geminiJson(
-        geminiApiKey,
+      const generated = (await groqJson(
+        groqApiKey,
         `You create ownership-verification challenges for lost property. Inspect the attached found-item photo for context, then use the private finder-provided clue as the source of truth. Generate exactly three concise questions about distinctive details that cannot be answered from the visible photo alone. Each expected answer must be supported by the private clue. Avoid generic object-category questions. Do not ask for personal data. Each question must have one short expected answer and up to three acceptable alternative phrasings. Return only JSON with shape {"questions":[{"question":"...","answer":"...","alternatives":["..."]}]}. Do not include the answers in the question text.\n\nPRIVATE FINDER CLUE (never show to the claimant): ${privateHint.hint}`,
         { mimeType: image.type || "image/jpeg", data: asBase64(imageBytes) },
       )) as { questions?: unknown };
@@ -222,7 +279,7 @@ Deno.serve(async (request) => {
         generated.questions.length !== QUESTION_COUNT ||
         !generated.questions.every(isQuestion)
       ) {
-        throw new Error("Gemini did not return three valid verification questions");
+        throw new Error("Groq did not return three valid verification questions");
       }
 
       const { error: insertError } = await admin.from("ownership_verifications").upsert(
@@ -237,7 +294,7 @@ Deno.serve(async (request) => {
 
       const reread = await admin
         .from("ownership_verifications")
-        .select("questions, answer_key, attempts, status")
+        .select("questions, answer_key, claimant_answers, attempts, status, decision_note")
         .eq("lost_id", input.lost_id)
         .eq("found_id", input.found_id)
         .eq("claimant_id", authData.user.id)
@@ -246,15 +303,14 @@ Deno.serve(async (request) => {
       verification = reread.data;
     }
 
-    if (verification.status === "verified") {
+    if (verification.status === "verified" || verification.status === "rejected") {
       return reply({
-        status: "verified",
-        attempts: verification.attempts,
-        attempts_left: 3 - verification.attempts,
+        status: verification.status,
+        decision_note: verification.decision_note,
       });
     }
-    if (verification.status === "locked") {
-      return reply({ status: "locked", attempts: verification.attempts, attempts_left: 0 });
+    if (verification.status === "awaiting_finder") {
+      return reply({ status: "awaiting_finder" });
     }
 
     if (action === "challenge") {
@@ -265,50 +321,38 @@ Deno.serve(async (request) => {
       return reply({
         status: "pending",
         questions,
-        attempts: verification.attempts,
-        attempts_left: 3 - verification.attempts,
       });
     }
 
-    const answerKey = verification.answer_key;
-    if (!Array.isArray(answerKey) || !answerKey.every(isQuestion)) {
-      throw new Error("Stored verification answer key is invalid");
+    if (verification.status !== "pending") {
+      return reply({ error: "This ownership claim cannot accept answers in its current state." }, 409);
     }
-    const graded = (await geminiJson(
-      geminiApiKey,
-      `Judge whether a claimant's three short answers match the expected visual facts. Treat the expected answer and listed alternatives as correct; accept unambiguous synonyms or equivalent wording. Do not infer facts not in the expected answer. Mark each answer "correct", "incorrect", or "uncertain". An answer is correct only when it clearly identifies the detail. Return only JSON: {"grades":["correct|incorrect|uncertain","correct|incorrect|uncertain","correct|incorrect|uncertain"]}. Questions and expected answers are private; never return or repeat them.\n\nPRIVATE CHALLENGE AND CLAIMANT ANSWERS:\n${JSON.stringify(
-        answerKey.map((item, index) => ({
-          question: item.question,
-          expected_answer: item.answer,
-          acceptable_alternatives: item.alternatives,
-          claimant_answer: (input.answers as string[])[index].trim(),
-        })),
-      )}`,
-    )) as { grades?: unknown };
-    if (
-      !Array.isArray(graded.grades) ||
-      graded.grades.length !== QUESTION_COUNT ||
-      graded.grades.some((entry) => !["correct", "incorrect", "uncertain"].includes(String(entry)))
-    ) {
-      throw new Error("Gemini returned an invalid answer assessment");
-    }
-
-    const passed = graded.grades.every((entry) => entry === "correct");
-    const { data: attempt, error: attemptError } = await admin
-      .rpc("record_ownership_attempt", {
-        p_lost_id: input.lost_id,
-        p_found_id: input.found_id,
-        p_claimant_id: authData.user.id,
-        p_passed: passed,
+    const { data: submitted, error: submitError } = await admin
+      .from("ownership_verifications")
+      .update({
+        claimant_answers: (input.answers as string[]).map((answer) => answer.trim()),
+        status: "awaiting_finder",
       })
-      .single();
-    if (attemptError) throw attemptError;
-    const result = attempt as { attempts: number; status: string };
+      .eq("lost_id", input.lost_id)
+      .eq("found_id", input.found_id)
+      .eq("claimant_id", authData.user.id)
+      .eq("status", "pending")
+      .select("status")
+      .maybeSingle();
+    if (submitError) throw submitError;
+    if (!submitted) {
+      const { data: latest, error: latestError } = await admin
+        .from("ownership_verifications")
+        .select("status")
+        .eq("lost_id", input.lost_id)
+        .eq("found_id", input.found_id)
+        .eq("claimant_id", authData.user.id)
+        .single();
+      if (latestError) throw latestError;
+      return reply({ status: latest.status });
+    }
     return reply({
-      status: result.status,
-      passed: result.status === "verified",
-      attempts: result.attempts,
-      attempts_left: Math.max(0, 3 - result.attempts),
+      status: "awaiting_finder",
     });
   } catch (error) {
     console.error("ownership-verification failed", error);
@@ -316,7 +360,7 @@ Deno.serve(async (request) => {
       {
         error: error instanceof Error ? error.message : "Could not complete verification.",
       },
-      500,
+      error instanceof ProviderRequestError ? error.status : 500,
     );
   }
 });
