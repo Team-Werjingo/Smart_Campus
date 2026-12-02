@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
-import { ArrowLeft, ArrowRight, Building2, Lock, Hand } from "lucide-react";
+import { ArrowLeft, ArrowRight, Building2, Lock, Hand, MessageCircle } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { AppNav, useMe } from "@/components/AppNav";
 import { ChatThread } from "@/components/ChatThread";
