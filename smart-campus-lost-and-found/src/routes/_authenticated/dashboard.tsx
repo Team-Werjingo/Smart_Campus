@@ -261,10 +261,7 @@ function Dashboard() {
               to="/report/lost"
               className="dossier-ticket group flex min-h-56 h-full flex-col justify-between p-5"
             >
-              <div className="flex items-start justify-between">
-                <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
-                  Form 01-L
-                </span>
+              <div className="flex justify-end">
                 <LostBackpackIllustration className="h-16 w-16" />
               </div>
               <div>
@@ -277,9 +274,6 @@ function Dashboard() {
                   <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
                 </span>
               </div>
-              <div className="dossier-ticket-footer mt-4 pt-3 font-mono text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
-                Owner intake · IBA
-              </div>
             </Link>
           </motion.div>
           <motion.div whileHover={{ y: -2 }}>
@@ -287,10 +281,7 @@ function Dashboard() {
               to="/report/found"
               className="dossier-ticket group flex min-h-56 h-full flex-col justify-between p-5"
             >
-              <div className="flex items-start justify-between">
-                <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
-                  Form 02-F
-                </span>
+              <div className="flex justify-end">
                 <FoundHandIllustration className="h-16 w-16" />
               </div>
               <div>
@@ -302,9 +293,6 @@ function Dashboard() {
                   Start report{" "}
                   <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
                 </span>
-              </div>
-              <div className="dossier-ticket-footer mt-4 pt-3 font-mono text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
-                Finder intake · IBA
               </div>
             </Link>
           </motion.div>

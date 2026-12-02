@@ -75,10 +75,35 @@ export function AppNav({
   const { data: me } = useMe();
   const [profileOpen, setProfileOpen] = useState(false);
   const [name, setName] = useState("");
+  const [activeSection, setActiveSection] = useState("dashboard-section");
 
   useEffect(() => {
     if (profileOpen) setName(me?.full_name ?? "");
   }, [profileOpen, me?.full_name]);
+
+  useEffect(() => {
+    if (location.pathname !== "/dashboard") return;
+
+    const sectionIds = ["dashboard-section", "my-reports", "matches-section"];
+    const sections = sectionIds
+      .map((id) => document.getElementById(id))
+      .filter((section): section is HTMLElement => section !== null);
+    if (!sections.length) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visibleSections = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        const active = visibleSections[0]?.target.id;
+        if (active) setActiveSection(active);
+      },
+      { rootMargin: "-88px 0px -65% 0px", threshold: 0 },
+    );
+
+    sections.forEach((section) => observer.observe(section));
+    return () => observer.disconnect();
+  }, [location.pathname]);
 
   const saveName = useMutation({
     mutationFn: async (fullName: string) => {
@@ -130,19 +155,34 @@ export function AppNav({
         >
           <a
             href="#dashboard-section"
-            className="rounded-full bg-primary px-4 py-2 text-xs font-bold text-primary-foreground"
+            aria-current={activeSection === "dashboard-section" ? "location" : undefined}
+            className={`rounded-full px-4 py-2 text-xs ${
+              activeSection === "dashboard-section"
+                ? "bg-primary font-bold text-primary-foreground"
+                : "font-semibold hover:bg-muted"
+            }`}
           >
             Dashboard
           </a>
           <a
             href="#my-reports"
-            className="rounded-full px-4 py-2 text-xs font-semibold hover:bg-muted"
+            aria-current={activeSection === "my-reports" ? "location" : undefined}
+            className={`rounded-full px-4 py-2 text-xs ${
+              activeSection === "my-reports"
+                ? "bg-primary font-bold text-primary-foreground"
+                : "font-semibold hover:bg-muted"
+            }`}
           >
             My Reports
           </a>
           <a
             href="#matches-section"
-            className="rounded-full px-4 py-2 text-xs font-semibold hover:bg-muted"
+            aria-current={activeSection === "matches-section" ? "location" : undefined}
+            className={`rounded-full px-4 py-2 text-xs ${
+              activeSection === "matches-section"
+                ? "bg-primary font-bold text-primary-foreground"
+                : "font-semibold hover:bg-muted"
+            }`}
           >
             Matches
           </a>
