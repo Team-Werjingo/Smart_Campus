@@ -144,49 +144,56 @@ export function AppNav({
     .slice(0, 2)
     .join("")
     .toUpperCase();
+  const isDashboard = location.pathname === "/dashboard";
+
+  function toggleAdminDashboard() {
+    navigate({ to: location.pathname === "/admin" ? "/dashboard" : "/admin" });
+  }
 
   return (
     <header className="sticky top-0 z-30 border-b-[1.5px] border-foreground bg-card/95 backdrop-blur">
       <div className="mx-auto flex h-[72px] max-w-7xl items-center justify-between gap-4 px-5">
         <Logo />
-        <nav
-          aria-label="Dashboard sections"
-          className="hidden items-center gap-1 rounded-full border border-foreground/30 bg-background p-1 md:flex"
-        >
-          <a
-            href="#dashboard-section"
-            aria-current={activeSection === "dashboard-section" ? "location" : undefined}
-            className={`rounded-full px-4 py-2 text-xs ${
-              activeSection === "dashboard-section"
-                ? "bg-primary font-bold text-primary-foreground"
-                : "font-semibold hover:bg-muted"
-            }`}
+        {isDashboard && (
+          <nav
+            aria-label="Dashboard sections"
+            className="hidden items-center gap-1 rounded-full border border-foreground/30 bg-background p-1 md:flex"
           >
-            Dashboard
-          </a>
-          <a
-            href="#my-reports"
-            aria-current={activeSection === "my-reports" ? "location" : undefined}
-            className={`rounded-full px-4 py-2 text-xs ${
-              activeSection === "my-reports"
-                ? "bg-primary font-bold text-primary-foreground"
-                : "font-semibold hover:bg-muted"
-            }`}
-          >
-            My Reports
-          </a>
-          <a
-            href="#matches-section"
-            aria-current={activeSection === "matches-section" ? "location" : undefined}
-            className={`rounded-full px-4 py-2 text-xs ${
-              activeSection === "matches-section"
-                ? "bg-primary font-bold text-primary-foreground"
-                : "font-semibold hover:bg-muted"
-            }`}
-          >
-            Matches
-          </a>
-        </nav>
+            <a
+              href="#dashboard-section"
+              aria-current={activeSection === "dashboard-section" ? "location" : undefined}
+              className={`rounded-full px-4 py-2 text-xs ${
+                activeSection === "dashboard-section"
+                  ? "bg-primary font-bold text-primary-foreground"
+                  : "font-semibold hover:bg-muted"
+              }`}
+            >
+              Dashboard
+            </a>
+            <a
+              href="#my-reports"
+              aria-current={activeSection === "my-reports" ? "location" : undefined}
+              className={`rounded-full px-4 py-2 text-xs ${
+                activeSection === "my-reports"
+                  ? "bg-primary font-bold text-primary-foreground"
+                  : "font-semibold hover:bg-muted"
+              }`}
+            >
+              My Reports
+            </a>
+            <a
+              href="#matches-section"
+              aria-current={activeSection === "matches-section" ? "location" : undefined}
+              className={`rounded-full px-4 py-2 text-xs ${
+                activeSection === "matches-section"
+                  ? "bg-primary font-bold text-primary-foreground"
+                  : "font-semibold hover:bg-muted"
+              }`}
+            >
+              Matches
+            </a>
+          </nav>
+        )}
         <div className="flex items-center gap-2 sm:gap-3">
           {onInbox && (
             <button
@@ -248,7 +255,7 @@ export function AppNav({
                 <UserRound className="mr-2 h-4 w-4" /> Edit profile
               </DropdownMenuItem>
               {(me?.role === "admin" || me?.role === "superadmin") && (
-                <DropdownMenuItem onClick={() => navigate({ to: "/admin" })}>
+                <DropdownMenuItem onClick={toggleAdminDashboard}>
                   {location.pathname === "/admin" ? (
                     <ArrowLeftRight className="mr-2 h-4 w-4" />
                   ) : (
