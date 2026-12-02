@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { motion } from "framer-motion";
+import { toast } from "sonner";
 import {
   ArrowLeft,
   ArrowRight,
@@ -59,6 +60,33 @@ function Dashboard() {
   const { data: me } = useMe();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [chat, setChat] = useState<OpenChat>(null);
+  const [privateHints, setPrivateHints] = useState<Record<string, string>>({});
+  const [savingHintId, setSavingHintId] = useState<string | null>(null);
+
+  async function savePrivateHint(event: React.FormEvent<HTMLFormElement>, foundId: string) {
+    event.preventDefault();
+    const hint = privateHints[foundId]?.trim() ?? "";
+    if (hint.length < 10) {
+      toast.error("Add a private clue of at least 10 characters.");
+      return;
+    }
+
+    setSavingHintId(foundId);
+    try {
+      const { error } = await supabase.rpc("set_found_item_verification_hint", {
+        p_found_id: foundId,
+        p_hint: hint,
+      });
+      if (error) throw error;
+      toast.success("Private ownership clue saved.");
+      setPrivateHints((current) => ({ ...current, [foundId]: "" }));
+    } catch (error) {
+      console.error("Could not save private ownership clue", error);
+      toast.error(error instanceof Error ? error.message : "Could not save the private clue.");
+    } finally {
+      setSavingHintId(null);
+    }
+  }
 
   function openChat(lostId: string, foundId: string, title: string) {
     setChat({ lostId, foundId, title });
@@ -368,30 +396,65 @@ function Dashboard() {
             ) : (
               <div className="panel divide-y-2 divide-foreground">
                 {reportsQ.data!.map((r) => (
-                  <div
-                    key={`${r.type}-${r.id}`}
-                    className="flex items-center justify-between gap-3 p-4"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span
-                        className={`rounded-md border-2 border-foreground px-2 py-0.5 text-xs font-bold uppercase ${r.type === "lost" ? "bg-primary" : "bg-accent"}`}
-                      >
-                        {r.type}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold">{r.title}</div>
-                        <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                          {r.place} · {timeAgo(r.created_at)}
-                          {r.keptWith === "finder" && <Hand className="h-3 w-3" />}
+                  <div key={`${r.type}-${r.id}`} className="space-y-3 p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span
+                          className={`rounded-md border-2 border-foreground px-2 py-0.5 text-xs font-bold uppercase ${r.type === "lost" ? "bg-primary" : "bg-accent"}`}
+                        >
+                          {r.type}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold">{r.title}</div>
+                          <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                            {r.place} · {timeAgo(r.created_at)}
+                            {r.keptWith === "finder" && <Hand className="h-3 w-3" />}
+                          </div>
                         </div>
                       </div>
+                      <Badge
+                        variant="outline"
+                        className="shrink-0 border-2 border-foreground capitalize"
+                      >
+                        {r.status}
+                      </Badge>
                     </div>
-                    <Badge
-                      variant="outline"
-                      className="shrink-0 border-2 border-foreground capitalize"
-                    >
-                      {r.status}
-                    </Badge>
+                    {r.type === "found" && r.keptWith === "finder" && (
+                      <details className="rounded-lg border-2 border-foreground p-3">
+                        <summary className="cursor-pointer text-sm font-semibold">
+                          Add or update private ownership clue
+                        </summary>
+                        <form
+                          onSubmit={(event) => void savePrivateHint(event, r.id)}
+                          className="mt-3 space-y-2"
+                        >
+                          <label
+                            htmlFor={`private-hint-${r.id}`}
+                            className="text-xs text-muted-foreground"
+                          >
+                            Hidden from claimants; used to create ownership questions.
+                          </label>
+                          <textarea
+                            id={`private-hint-${r.id}`}
+                            required
+                            minLength={10}
+                            maxLength={500}
+                            value={privateHints[r.id] ?? ""}
+                            onChange={(event) =>
+                              setPrivateHints((current) => ({
+                                ...current,
+                                [r.id]: event.target.value,
+                              }))
+                            }
+                            className="min-h-20 w-full rounded-md border-2 border-foreground bg-background p-2 text-sm"
+                            placeholder="Describe a distinctive detail only the owner is likely to know."
+                          />
+                          <Button type="submit" size="sm" disabled={savingHintId === r.id}>
+                            {savingHintId === r.id ? "Saving…" : "Save private clue"}
+                          </Button>
+                        </form>
+                      </details>
+                    )}
                   </div>
                 ))}
               </div>

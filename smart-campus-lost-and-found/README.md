@@ -87,7 +87,7 @@ is only an Edge Function secret used to authorize the one superadmin account;
 do not place the account password or service-role key in a `VITE_*` variable or
 browser code. Set or rotate the password through Supabase Auth.
 
-Each report compresses its selected image in the browser to a maximum dimension of 1600 pixels and a target of about 500 KB before uploading it to Supabase or generating a normalized CLIP image embedding. The app begins loading the CLIP resources during browser idle time so they are usually ready before a user reaches the report form. The compressed image remains suitable for item-level visual matching; extremely fine details may be less clear than in the original camera file. It then invokes `embed-item` to store the 512-dimensional vectors and calculate normalized cosine similarity across lost descriptions and found images. Pairs above the configured threshold are saved to `score_comparison`; the user dashboard displays the top three scores per open lost report, while the admin dashboard can browse every comparison row. Run `supabase/clip-migration.sql` once in the Supabase SQL Editor before using the browser CLIP flow. The initial threshold is `0.30`. Once the admin migration is applied, use the
+Each report compresses its selected image in the browser to a maximum dimension of 1600 pixels and a target of about 500 KB before uploading it to Supabase or generating a normalized CLIP image embedding. The app begins loading the CLIP resources during browser idle time so they are usually ready before a user reaches the report form. The compressed image remains suitable for item-level visual matching; extremely fine details may be less clear than in the original camera file. It then invokes `embed-item` to store the 512-dimensional vectors and calculate normalized cosine similarity across lost descriptions and found images. Pairs above the configured threshold are saved to `score_comparison`; the user dashboard displays the top five scores per open lost report, while the admin dashboard can browse every comparison row. Run `supabase/clip-migration.sql` once in the Supabase SQL Editor before using the browser CLIP flow. The initial threshold is `0.30`. Once the admin migration is applied, use the
 superadmin dashboard to adjust it (application users cannot update this table
 directly). A database owner can still set it manually in SQL Editor during
 initial setup:
@@ -97,6 +97,41 @@ update matching_settings
 set cosine_threshold = 0.35
 where singleton = true;
 ```
+
+## Ownership verification
+
+The match-details screen can verify a lost-item claimant using the found-item
+photo and a finder-provided private ownership clue. The claimant answers three
+AI-generated questions; the private clue and expected answers stay in
+server-only tables, and row-level security blocks chat until the claimant
+passes. Each match allows three submissions. Finders enter the private clue
+when reporting an item or from the found report in **Your reports** on the
+dashboard. Existing found reports need a clue added before verification works.
+
+To enable it:
+
+1. Run `supabase/ownership-verification.sql` in the Supabase SQL Editor after
+   the main schema and `supabase/fixes.sql`.
+2. Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey)
+   and add it as a Supabase Edge Function secret. Do not put it in `.env`,
+   `VITE_*` variables, or browser code:
+   ```sh
+   supabase secrets set GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+   ```
+3. Deploy the function; it validates the caller's Supabase access token itself:
+   ```sh
+   supabase functions deploy ownership-verification --no-verify-jwt
+   ```
+
+The function uses Google's `gemini-3.8-flash` model. Google currently lists
+free-tier input and output for this model, subject to project quotas and
+availability. On Google's free tier, submitted content may be used to improve
+Google products. The verification screen discloses that the found-item photo,
+private clue, and claimant answers are sent to Gemini. Check Google's current
+[pricing](https://ai.google.dev/gemini-api/docs/pricing) and
+[terms](https://ai.google.dev/gemini-api/docs/terms) before enabling this for
+real users. If a free-tier request limit is reached, verification reports an
+error and does not consume an attempt.
 
 ## Deploy to Netlify
 

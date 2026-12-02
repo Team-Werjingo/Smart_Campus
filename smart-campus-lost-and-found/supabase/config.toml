@@ -1,2 +1,5 @@
 [functions.embed-item]
 verify_jwt = false
+
+[functions.ownership-verification]
+verify_jwt = false
