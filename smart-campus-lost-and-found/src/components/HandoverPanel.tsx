@@ -36,6 +36,19 @@ function formatHandoverTime(date: string, time: string) {
   });
 }
 
+function mutationErrorMessage(error: unknown, fallback: string) {
+  if (error instanceof Error) return error.message;
+  if (
+    error &&
+    typeof error === "object" &&
+    "message" in error &&
+    typeof error.message === "string"
+  ) {
+    return error.message;
+  }
+  return fallback;
+}
+
 export function HandoverPanel({
   lostId,
   foundId,
@@ -116,8 +129,10 @@ export function HandoverPanel({
       toast.success("Handover proposal sent.");
       await refresh();
     },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not propose a handover."),
+    onError: (error) => {
+      console.error("Could not propose a handover", error);
+      toast.error(mutationErrorMessage(error, "Could not propose a handover."));
+    },
   });
 
   const respond = useMutation({
@@ -135,8 +150,10 @@ export function HandoverPanel({
       );
       await refresh();
     },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not respond to the proposal."),
+    onError: (error) => {
+      console.error("Could not respond to the handover proposal", error);
+      toast.error(mutationErrorMessage(error, "Could not respond to the proposal."));
+    },
   });
 
   const confirm = useMutation({
@@ -162,8 +179,10 @@ export function HandoverPanel({
         queryClient.invalidateQueries({ queryKey: ["conversations"] }),
       ]);
     },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not confirm the handover."),
+    onError: (error) => {
+      console.error("Could not confirm the handover", error);
+      toast.error(mutationErrorMessage(error, "Could not confirm the handover."));
+    },
   });
 
   const feedback = useMutation({
@@ -181,8 +200,10 @@ export function HandoverPanel({
       toast.success("Thanks for rating the handover.");
       await refresh();
     },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not submit feedback."),
+    onError: (error) => {
+      console.error("Could not submit handover feedback", error);
+      toast.error(mutationErrorMessage(error, "Could not submit feedback."));
+    },
   });
 
   const handover = handoverQuery.data;
@@ -231,7 +252,7 @@ export function HandoverPanel({
         <div className="space-y-4">
           <div className="rounded-lg border border-[#2D6A4F] bg-[#2D6A4F]/10 p-4">
             <p className="flex items-center gap-2 font-semibold text-[#2D6A4F]">
-              <Check className="h-5 w-5" /> Handover complete · case closed
+              <Check className="h-5 w-5" /> Both reports are Returned · case closed
             </p>
             <p className="mt-2 text-sm">
               {handover.location} ·{" "}
@@ -343,7 +364,9 @@ export function HandoverPanel({
                 </div>
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  The proposal was declined. The finder can suggest another time.
+                  {isFinder
+                    ? "The owner declined your proposal. You can suggest another time."
+                    : "You declined the proposal. The finder can suggest another time."}
                 </p>
               )}
             </div>

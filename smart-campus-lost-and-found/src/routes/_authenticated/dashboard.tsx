@@ -166,6 +166,7 @@ function Dashboard() {
   const reportsQ = useQuery({
     queryKey: ["my-reports", me?.id],
     enabled: !!me,
+    refetchInterval: 15_000,
     queryFn: async () => {
       const [lost, found] = await Promise.all([
         supabase
@@ -511,10 +512,10 @@ function Dashboard() {
                       variant="outline"
                       className="shrink-0 border border-foreground capitalize"
                     >
-                      {r.status}
+                      {r.status === "returned" ? "Returned · case closed" : r.status}
                     </Badge>
                   </div>
-                  {r.type === "found" && r.keptWith === "finder" && (
+                  {r.type === "found" && r.keptWith === "finder" && r.status === "open" && (
                     <details className="rounded-lg border border-foreground p-3">
                       <summary className="cursor-pointer text-sm font-semibold">
                         Add or update private ownership clue

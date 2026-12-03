@@ -555,17 +555,21 @@ function MatchDetails() {
               </section>
             )}
 
-            {!match.closed && chatUnlocked && me && match.found.kept_with === "finder" && (
-              <HandoverPanel
-                lostId={lostId}
-                foundId={foundId}
-                isFinder={isFinder}
-                onCompleted={() => {
-                  setShowChat(false);
-                  void matchQ.refetch();
-                }}
-              />
-            )}
+            {!match.closed &&
+              (chatUnlocked ||
+                (match.lost.status === "returned" && match.found.status === "returned")) &&
+              me &&
+              match.found.kept_with === "finder" && (
+                <HandoverPanel
+                  lostId={lostId}
+                  foundId={foundId}
+                  isFinder={isFinder}
+                  onCompleted={() => {
+                    setShowChat(false);
+                    void matchQ.refetch();
+                  }}
+                />
+              )}
 
             {showChat &&
               !match.closed &&

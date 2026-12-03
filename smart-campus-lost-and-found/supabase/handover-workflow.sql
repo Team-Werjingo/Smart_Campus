@@ -48,6 +48,64 @@ create table if not exists public.handover_feedback (
 alter table public.handover_feedback enable row level security;
 revoke all on public.handover_feedback from public, anon, authenticated;
 
+create or replace function public.set_found_item_verification_hint(
+  p_found_id uuid,
+  p_hint text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if char_length(trim(coalesce(p_hint, ''))) not between 10 and 500 then
+    raise exception 'Private clue must be between 10 and 500 characters';
+  end if;
+
+  if not exists (
+    select 1
+    from public.found_items fi
+    where fi.id = p_found_id
+      and fi.user_id = auth.uid()
+      and fi.status = 'open'
+      and fi.kept_with = 'finder'
+  ) then
+    raise exception 'Private clues can only be changed on your open found reports';
+  end if;
+
+  if exists (
+    select 1
+    from public.item_handovers h
+    where h.found_id = p_found_id
+      and h.status = 'completed'
+  ) then
+    raise exception 'This handover is complete; the private clue can no longer be changed';
+  end if;
+
+  if exists (
+    select 1
+    from public.ownership_verifications
+    where found_id = p_found_id
+      and (status in ('awaiting_finder', 'verified', 'rejected', 'locked') or attempts > 0)
+  ) then
+    raise exception 'A private clue cannot be changed after verification attempts begin';
+  end if;
+
+  insert into public.found_item_verification_hints (found_id, hint)
+  values (p_found_id, trim(p_hint))
+  on conflict (found_id) do update
+    set hint = excluded.hint, created_at = now();
+
+  delete from public.ownership_verifications
+  where found_id = p_found_id and attempts = 0;
+end;
+$$;
+
+revoke all on function public.set_found_item_verification_hint(uuid, text)
+  from public, anon;
+grant execute on function public.set_found_item_verification_hint(uuid, text)
+  to authenticated;
+
 create or replace function public.get_item_handover(
   p_lost_id uuid,
   p_found_id uuid
@@ -134,7 +192,6 @@ as $$
                '". Confirm that you handed it over.'
            when h.status = 'accepted'
                 and h.proposer_id = auth.uid()
-                and h.finder_confirmed_at is null
              then 'The owner accepted your handover proposal for "' ||
                left(coalesce(nullif(trim(fi.description), ''), nullif(trim(li.description), ''), 'item'), 50) ||
                '".'
@@ -159,7 +216,6 @@ as $$
       or (
         h.status = 'accepted'
         and h.proposer_id = auth.uid()
-        and h.finder_confirmed_at is null
       )
       or (h.status = 'declined' and h.proposer_id = auth.uid())
       or (
@@ -267,7 +323,6 @@ begin
   where h.lost_id = p_lost_id
     and h.found_id = p_found_id
     and h.status = 'proposed'
-    and h.proposer_id <> auth.uid()
     and ov.lost_id = h.lost_id
     and ov.found_id = h.found_id
     and ov.status = 'verified'
@@ -276,11 +331,10 @@ begin
     and li.status = 'open'
     and fi.status = 'open'
     and li.user_id = auth.uid()
-    and h.proposer_id = fi.user_id
   returning h.status into v_status;
 
   if v_status is null then
-    raise exception 'No proposal is available for your response';
+    raise exception 'This proposal could not be updated. Confirm that you are the lost-item owner, the claim is verified, both reports are open, and the proposal is still pending.';
   end if;
   return v_status;
 end;
