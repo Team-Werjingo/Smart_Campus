@@ -216,17 +216,6 @@ export function AppNav({
               Dashboard
             </a>
             <a
-              href="#my-reports"
-              aria-current={activeSection === "my-reports" ? "location" : undefined}
-              className={`rounded-full px-4 py-2 text-xs ${
-                activeSection === "my-reports"
-                  ? "bg-primary font-bold text-primary-foreground"
-                  : "font-semibold hover:bg-muted"
-              }`}
-            >
-              My Reports
-            </a>
-            <a
               href="#matches-section"
               aria-current={activeSection === "matches-section" ? "location" : undefined}
               className={`rounded-full px-4 py-2 text-xs ${
@@ -236,6 +225,17 @@ export function AppNav({
               }`}
             >
               Matches
+            </a>
+            <a
+              href="#my-reports"
+              aria-current={activeSection === "my-reports" ? "location" : undefined}
+              className={`rounded-full px-4 py-2 text-xs ${
+                activeSection === "my-reports"
+                  ? "bg-primary font-bold text-primary-foreground"
+                  : "font-semibold hover:bg-muted"
+              }`}
+            >
+              My Reports
             </a>
           </nav>
         )}
