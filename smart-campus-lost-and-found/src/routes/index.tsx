@@ -106,16 +106,37 @@ function Landing() {
                 <Link to="/auth">Sign in with IBA email</Link>
               </Button>
             </div>
-            <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-foreground/20 pt-4 text-xs font-semibold text-muted-foreground">
-              <span>IBA student community</span>
-              <span aria-hidden="true" className="text-primary">
-                ✳
-              </span>
-              <span>Main &amp; City campuses</span>
-              <span aria-hidden="true" className="text-primary">
-                ✳
-              </span>
-              <span>Private until claim approval</span>
+            <div className="mt-8 grid overflow-hidden rounded-xl border-2 border-[#1C1917] bg-card sm:grid-cols-3">
+              {[
+                {
+                  title: "@iba.edu.pk Verified Only",
+                  subtitle: "Campus community access",
+                },
+                {
+                  title: "Main & City Campus",
+                  subtitle: "Includes Student Affairs custody",
+                },
+                {
+                  title: "Contacts Locked Until Verified",
+                  subtitle: "Protected by ownership check",
+                },
+              ].map((item, index) => (
+                <div
+                  key={item.title}
+                  className={`flex min-h-20 items-start gap-3 p-4 ${
+                    index < 2 ? "border-b-2 border-[#1C1917] sm:border-b-0 sm:border-r-2" : ""
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-[#8B1E24]"
+                  />
+                  <div>
+                    <p className="text-sm font-bold text-[#1C1917]">{item.title}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{item.subtitle}</p>
+                  </div>
+                </div>
+              ))}
             </div>
           </motion.div>
 
@@ -128,15 +149,7 @@ function Landing() {
             <div className="absolute -left-3 top-8 h-full w-full rotate-3 rounded-2xl border-[1.5px] border-foreground/60 bg-accent/70" />
             <article className="panel relative rotate-[-1deg] overflow-hidden p-5 md:p-6">
               <div className="flex items-start justify-between gap-4 border-b border-dashed border-foreground/35 pb-4">
-                <div>
-                  <div className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-muted-foreground">
-                    Example match · dossier 01
-                  </div>
-                  <h2 className="mt-2 text-2xl font-bold">AI match detected</h2>
-                </div>
-                <span className="rounded-full border-[1.5px] border-foreground bg-accent px-3 py-1 font-mono text-xs font-bold">
-                  Example
-                </span>
+                <h2 className="text-2xl font-bold">AI match detected</h2>
               </div>
               <div className="my-5 grid grid-cols-[1fr_auto_1fr] items-center gap-3">
                 <ExampleWallet side="Lost report" title="Black leather wallet" />
@@ -159,10 +172,6 @@ function Landing() {
                   </span>
                   Contact stays private until a claim is approved
                 </p>
-              </div>
-              <div className="mt-4 flex items-center justify-between border-t border-dashed border-foreground/35 pt-3 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-                <span>Sample preview · not a live match</span>
-                <span>IBA · DR1</span>
               </div>
             </article>
           </motion.div>
