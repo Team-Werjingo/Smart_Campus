@@ -131,6 +131,21 @@ claimant's submitted answers are shown only to the finder for review. Review Gro
 for real users. Request-limit errors do not consume an attempt, and temporary
 provider-unavailable responses are retried briefly.
 
+## In-app notifications
+
+The notification bell shows a persistent, user-scoped inbox for new matches,
+ownership verification requests and decisions, and handover proposals,
+reminders, and completion. Notifications are created by database triggers and
+link to the related match; unread notifications can be marked read individually
+or all at once.
+
+Run `supabase/notification-service.sql` in the Supabase SQL Editor after
+`fixes.sql`, `ownership-verification.sql`, and `handover-workflow.sql`. The app
+checks for handover reminders within 24 hours of an accepted handover while a
+user is signed in. Notifications are in-app only; email, SMS, and browser push
+delivery are not configured. Dispute decisions are supported by the notification
+schema, but the current app has no dispute workflow to generate them yet.
+
 ## Deploy to Netlify
 
 The repository's app directory is `smart-campus-lost-and-found`, so set the

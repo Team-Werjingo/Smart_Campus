@@ -76,50 +76,55 @@ export function AppNav({
   const [profileOpen, setProfileOpen] = useState(false);
   const [name, setName] = useState("");
   const [activeSection, setActiveSection] = useState("dashboard-section");
-  const knownHandoverNotifications = useRef<Set<string> | null>(null);
+  const knownNotificationIds = useRef<{ userId: string; ids: Set<string> } | null>(null);
 
-  const handoverNotificationsQ = useQuery({
-    queryKey: ["handover-notifications", me?.id],
+  const notificationsQ = useQuery({
+    queryKey: ["user-notifications", me?.id],
     enabled: !!me,
     refetchInterval: 15_000,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc("list_handover_notifications");
+      const { data, error } = await supabase.rpc("list_user_notifications", { p_limit: 100 });
       if (error) throw error;
       return (data ?? []) as {
-        lost_id: string;
-        found_id: string;
-        notification: string;
-        updated_at: string;
+        id: string;
+        notification_type:
+          | "new_match"
+          | "verification_needed"
+          | "claim_update"
+          | "handover_proposal"
+          | "handover_reminder"
+          | "handover_completed"
+          | "dispute_decision";
+        title: string;
+        body: string;
+        lost_id: string | null;
+        found_id: string | null;
+        dispute_id: string | null;
+        created_at: string;
+        read_at: string | null;
       }[];
     },
   });
-  const handoverNotifications = handoverNotificationsQ.data ?? [];
-  const handoverNotificationsError =
-    handoverNotificationsQ.error instanceof Error
-      ? handoverNotificationsQ.error.message
-      : undefined;
+  const notifications = notificationsQ.data ?? [];
+  const unreadNotificationCount = notifications.filter(
+    (notification) => !notification.read_at,
+  ).length;
 
   useEffect(() => {
-    const notifications = handoverNotificationsQ.data;
-    if (!notifications) return;
-
-    const current = new Set(
-      notifications.map(
-        ({ lost_id, found_id, notification }) => `${lost_id}:${found_id}:${notification}`,
-      ),
-    );
-    if (knownHandoverNotifications.current) {
-      for (const notification of notifications) {
-        const key = `${notification.lost_id}:${notification.found_id}:${notification.notification}`;
-        if (!knownHandoverNotifications.current.has(key)) {
-          toast.info(notification.notification, {
-            description: "Open the notifications menu to review this handover update.",
+    const currentNotifications = notificationsQ.data;
+    if (!me?.id || !currentNotifications) return;
+    const current = new Set(currentNotifications.map(({ id }) => id));
+    if (knownNotificationIds.current?.userId === me.id) {
+      for (const notification of currentNotifications) {
+        if (!knownNotificationIds.current.ids.has(notification.id)) {
+          toast.info(notification.title, {
+            description: notification.body,
           });
         }
       }
     }
-    knownHandoverNotifications.current = current;
-  }, [handoverNotificationsQ.data]);
+    knownNotificationIds.current = { userId: me.id, ids: current };
+  }, [notificationsQ.data, me?.id]);
 
   useEffect(() => {
     if (profileOpen) setName(me?.full_name ?? "");
@@ -189,7 +194,45 @@ export function AppNav({
     .join("")
     .toUpperCase();
   const isDashboard = location.pathname === "/dashboard";
-  const notificationCount = pendingClaimsCount + handoverNotifications.length;
+  const notificationCount = unreadNotificationCount;
+
+  async function markNotificationRead(notificationId: string) {
+    const { error } = await supabase.rpc("mark_notification_read", {
+      p_notification_id: notificationId,
+    });
+    if (error) throw error;
+    await queryClient.invalidateQueries({ queryKey: ["user-notifications", me?.id] });
+  }
+
+  async function openNotification(notification: (typeof notifications)[number]) {
+    try {
+      await markNotificationRead(notification.id);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not update notification");
+      return;
+    }
+
+    if (notification.lost_id && notification.found_id) {
+      await navigate({
+        to: "/match/$lostId/$foundId",
+        params: {
+          lostId: notification.lost_id,
+          foundId: notification.found_id,
+        },
+      });
+    } else if (notification.notification_type === "dispute_decision") {
+      toast.info("This dispute update does not have a linked case.");
+    }
+  }
+
+  async function markAllNotificationsRead() {
+    const { error } = await supabase.rpc("mark_all_notifications_read");
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    await queryClient.invalidateQueries({ queryKey: ["user-notifications", me?.id] });
+  }
 
   function toggleAdminDashboard() {
     navigate({ to: location.pathname === "/admin" ? "/dashboard" : "/admin" });
@@ -253,9 +296,7 @@ export function AppNav({
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label={
-                notificationCount
-                  ? `Notifications, ${notificationCount} updates need attention`
-                  : "Notifications"
+                notificationCount ? `Notifications, ${notificationCount} unread` : "Notifications"
               }
               className="relative flex h-10 w-10 items-center justify-center rounded-xl border-[1.5px] border-foreground bg-card shadow-[3px_3px_0_#181412] transition-transform hover:-translate-y-0.5"
             >
@@ -266,8 +307,22 @@ export function AppNav({
                 </span>
               )}
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-72 border-2 border-foreground">
-              <DropdownMenuLabel>Notifications</DropdownMenuLabel>
+            <DropdownMenuContent
+              align="end"
+              className="w-[min(24rem,calc(100vw-2rem))] border-2 border-foreground"
+            >
+              <div className="flex items-center justify-between gap-2 px-2 py-1">
+                <DropdownMenuLabel className="p-0">Notifications</DropdownMenuLabel>
+                {unreadNotificationCount > 0 && (
+                  <button
+                    type="button"
+                    className="text-xs font-semibold underline underline-offset-2"
+                    onClick={() => void markAllNotificationsRead()}
+                  >
+                    Mark all read
+                  </button>
+                )}
+              </div>
               <DropdownMenuSeparator />
               {pendingClaimsCount > 0 && (
                 <DropdownMenuItem onClick={onClaims}>
@@ -275,33 +330,53 @@ export function AppNav({
                   need review
                 </DropdownMenuItem>
               )}
-              {handoverNotifications.map((notification) => (
-                <DropdownMenuItem
-                  key={`${notification.lost_id}:${notification.found_id}:${notification.notification}`}
-                  onClick={() =>
-                    void navigate({
-                      to: "/match/$lostId/$foundId",
-                      params: {
-                        lostId: notification.lost_id,
-                        foundId: notification.found_id,
-                      },
-                    })
-                  }
-                  className="whitespace-normal"
-                >
-                  {notification.notification}
-                </DropdownMenuItem>
-              ))}
-              {handoverNotificationsError && (
-                <div role="alert" className="px-2 py-2 text-sm text-destructive">
-                  Handover notifications unavailable: {handoverNotificationsError}
+              {notificationsQ.isLoading && (
+                <div className="px-2 py-3 text-sm text-muted-foreground">
+                  Loading notifications…
                 </div>
               )}
-              {pendingClaimsCount === 0 &&
-                handoverNotifications.length === 0 &&
-                !handoverNotificationsError && (
+              {notificationsQ.error && (
+                <div role="alert" className="px-2 py-2 text-sm text-destructive">
+                  Notifications unavailable: {notificationsQ.error.message}
+                </div>
+              )}
+              {notifications.map((notification) => (
+                <DropdownMenuItem
+                  key={notification.id}
+                  onClick={() => void openNotification(notification)}
+                  className={`items-start whitespace-normal py-3 ${!notification.read_at ? "bg-accent/50" : ""}`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      {!notification.read_at && (
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full bg-primary"
+                          aria-label="Unread"
+                        />
+                      )}
+                      <span className="font-semibold">{notification.title}</span>
+                    </div>
+                    <p className="mt-1 whitespace-normal text-xs text-muted-foreground">
+                      {notification.body}
+                    </p>
+                    <time
+                      className="mt-1 block text-[11px] text-muted-foreground"
+                      dateTime={notification.created_at}
+                    >
+                      {new Intl.DateTimeFormat(undefined, {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      }).format(new Date(notification.created_at))}
+                    </time>
+                  </div>
+                </DropdownMenuItem>
+              ))}
+              {!notificationsQ.isLoading &&
+                !notificationsQ.error &&
+                pendingClaimsCount === 0 &&
+                notifications.length === 0 && (
                   <div className="px-2 py-2 text-sm text-muted-foreground">
-                    No new notifications.
+                    You’re all caught up.
                   </div>
                 )}
             </DropdownMenuContent>
