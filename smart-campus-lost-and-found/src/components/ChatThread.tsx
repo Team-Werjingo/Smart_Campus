@@ -6,7 +6,15 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-export function ChatThread({ meId, lostId, foundId }: { meId: string; lostId: string; foundId: string }) {
+export function ChatThread({
+  meId,
+  lostId,
+  foundId,
+}: {
+  meId: string;
+  lostId: string;
+  foundId: string;
+}) {
   const queryClient = useQueryClient();
   const [text, setText] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -75,7 +83,9 @@ export function ChatThread({ meId, lostId, foundId }: { meId: string; lostId: st
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto py-2 pr-1">
-        {isLoading && <div className="h-10 animate-pulse rounded-lg border-2 border-foreground bg-muted" />}
+        {isLoading && (
+          <div className="h-10 animate-pulse rounded-lg border-2 border-foreground bg-muted" />
+        )}
         {!isLoading && messages.length === 0 && (
           <div className="rounded-lg border-2 border-dashed border-foreground p-4 text-sm text-muted-foreground">
             Say hello and describe something only the real owner would know.
@@ -85,7 +95,11 @@ export function ChatThread({ meId, lostId, foundId }: { meId: string; lostId: st
           const mine = m.sender_id === meId;
           return (
             <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
-              <div className={`max-w-[80%] whitespace-pre-wrap break-words rounded-xl border-2 border-foreground px-3 py-2 text-sm ${mine ? "bg-primary" : "bg-card"}`}>
+              <div
+                className={`max-w-[80%] whitespace-pre-wrap break-words rounded-xl border-2 border-foreground px-3 py-2 text-sm ${
+                  mine ? "bg-primary text-primary-foreground" : "bg-card text-foreground"
+                }`}
+              >
                 {m.content}
               </div>
             </div>
@@ -94,8 +108,21 @@ export function ChatThread({ meId, lostId, foundId }: { meId: string; lostId: st
         <div ref={bottomRef} />
       </div>
       <form onSubmit={onSubmit} className="flex gap-2 border-t-2 border-foreground pt-3">
-        <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a message" className="border-2" maxLength={2000} />
-        <Button type="submit" variant="ink" size="icon" aria-label="Send" disabled={send.isPending || !text.trim()} className="h-9 w-10 shrink-0">
+        <Input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Type a message"
+          className="border-2"
+          maxLength={2000}
+        />
+        <Button
+          type="submit"
+          variant="ink"
+          size="icon"
+          aria-label="Send"
+          disabled={send.isPending || !text.trim()}
+          className="h-9 w-10 shrink-0"
+        >
           {send.isPending ? <Loader2 className="animate-spin" /> : <Send />}
         </Button>
       </form>

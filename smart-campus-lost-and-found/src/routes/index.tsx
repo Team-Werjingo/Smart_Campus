@@ -199,9 +199,6 @@ function Landing() {
                 </div>
                 <h3 className="mt-5 text-xl font-bold">{step.title}</h3>
                 <p className="mt-2 text-sm leading-6 text-muted-foreground">{step.text}</p>
-                <div className="dossier-ticket-footer mt-auto pt-4 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-                  Campus Found · IBA Karachi
-                </div>
               </motion.article>
             ))}
           </div>
