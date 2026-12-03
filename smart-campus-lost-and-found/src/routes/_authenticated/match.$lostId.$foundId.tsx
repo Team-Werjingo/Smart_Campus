@@ -1,4 +1,4 @@
-import { createFileRoute, Link, useParams } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -15,10 +15,11 @@ import {
 } from "lucide-react";
 import { AppNav, useMe } from "@/components/AppNav";
 import { ChatThread } from "@/components/ChatThread";
+import { HandoverPanel } from "@/components/HandoverPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
-import { signedUrls, timeAgo } from "@/lib/items";
+import { dismissMatchForUser, signedUrls, timeAgo } from "@/lib/items";
 
 export const Route = createFileRoute("/_authenticated/match/$lostId/$foundId")({
   head: () => ({
@@ -79,6 +80,7 @@ async function verificationErrorMessage(error: unknown) {
 
 function MatchDetails() {
   const { lostId, foundId } = useParams({ from: "/_authenticated/match/$lostId/$foundId" });
+  const navigate = useNavigate();
   const { data: me } = useMe();
   const [verification, setVerification] = useState<
     | { screen: "challenge"; questions: string[]; answers: string[] }
@@ -88,6 +90,21 @@ function MatchDetails() {
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [showChat, setShowChat] = useState(false);
   const [decisionNote, setDecisionNote] = useState("");
+
+  function dismissMatch() {
+    if (!me) {
+      toast.error("Sign in again before dismissing this match.");
+      return;
+    }
+
+    try {
+      dismissMatchForUser(me.id, lostId, foundId);
+      void navigate({ to: "/dashboard" });
+    } catch (error) {
+      console.error("Could not dismiss suggested match", error);
+      toast.error("Could not remove this match from your dashboard.");
+    }
+  }
 
   async function beginVerification() {
     setVerificationBusy(true);
@@ -310,8 +327,13 @@ function MatchDetails() {
                       : "Claim match"}
                 </Button>
               ) : null}
-              <Button asChild variant="outline" className="w-full border-2 border-foreground">
-                <Link to="/dashboard">Not my item</Link>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full border-2 border-foreground"
+                onClick={dismissMatch}
+              >
+                Not my item
               </Button>
               <Button
                 type="button"
@@ -349,7 +371,9 @@ function MatchDetails() {
                         <div className="space-y-3 rounded-lg border-2 border-foreground p-4">
                           {finderClaim.questions.map((question, index) => (
                             <div key={`${index}-${question}`} className="space-y-1">
-                              <p className="text-sm font-semibold">Q{index + 1}: {question}</p>
+                              <p className="text-sm font-semibold">
+                                Q{index + 1}: {question}
+                              </p>
                               <p className="rounded-md bg-muted p-2 text-sm">
                                 {finderClaim.claimant_answers?.[index] || "No answer provided"}
                               </p>
@@ -502,10 +526,25 @@ function MatchDetails() {
               </section>
             )}
 
+            {chatUnlocked && me && match.found.kept_with === "finder" && (
+              <HandoverPanel
+                lostId={lostId}
+                foundId={foundId}
+                meId={me.id}
+                isFinder={isFinder}
+                onCompleted={() => {
+                  setShowChat(false);
+                  void matchQ.refetch();
+                }}
+              />
+            )}
+
             {showChat &&
               chatUnlocked &&
               me &&
-              match.found.kept_with === "finder" && (
+              match.found.kept_with === "finder" &&
+              match.lost.status === "open" &&
+              match.found.status === "open" && (
                 <section className="panel flex h-[28rem] flex-col p-5">
                   <h2 className="mb-3 text-xl font-bold">Message the finder</h2>
                   <ChatThread meId={me.id} lostId={lostId} foundId={foundId} />
