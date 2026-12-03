@@ -9,6 +9,7 @@ import {
   CalendarDays,
   Check,
   ClipboardList,
+  FileImage,
   ImageOff,
   LayoutDashboard,
   Loader2,
@@ -17,6 +18,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Send,
   Users,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
@@ -38,10 +40,15 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import { signedUrls, shortText } from "@/lib/items";
 
 export const Route = createFileRoute("/_authenticated/admin")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    section: search.section === "disputes" ? ("disputes" as const) : undefined,
+    disputeId: typeof search.disputeId === "string" ? search.disputeId : undefined,
+  }),
   head: () => ({
     meta: [
       { title: "Admin dashboard — Smart Campus Lost & Found" },
@@ -114,6 +121,55 @@ type AdminUser = {
 type PendingRoleChange = { user: AdminUser; role: "user" | "admin" } | null;
 type ImagePreview = { url: string; title: string } | null;
 
+type DisputeStatus = "open" | "under_review" | "resolved";
+type DisputeResolution = "claim_approved" | "claim_rejected" | "closed_without_action";
+type DisputeAction =
+  "request_information" | "approve_claim" | "reject_claim" | "close_without_action";
+type DisputeReason = "ownership" | "handover" | "item_condition" | "conduct" | "other";
+type AdminDispute = {
+  id: string;
+  lost_id: string;
+  found_id: string;
+  raised_by: string;
+  reason: DisputeReason;
+  description: string;
+  evidence_path: string | null;
+  status: DisputeStatus;
+  resolution: DisputeResolution | null;
+  admin_notes: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+  reporter_name: string;
+  lost_description: string | null;
+  lost_photo: string | null;
+  found_description: string | null;
+  found_photo: string | null;
+  evidence_url: string | null;
+};
+type AdminDisputeUpdate = {
+  id: string;
+  author_name: string;
+  author_role: "student" | "admin" | "system";
+  update_type: "submitted" | "information_requested" | "response" | "decision";
+  message: string;
+  created_at: string;
+};
+type AdminDisputeContext = {
+  match_score: number | null;
+  verification_status: string | null;
+  verification_attempts: number | null;
+  messages: { sender_id: string; content: string; created_at: string }[];
+  handover_history: {
+    location: string;
+    handover_date: string;
+    handover_time: string;
+    status: string;
+    created_at: string;
+    updated_at: string;
+  }[];
+};
+
 function rangeStart(range: DashboardRange) {
   if (range === "all") return null;
   const start = new Date();
@@ -127,9 +183,12 @@ function rangeLabel(range: DashboardRange) {
 
 function AdminDashboard() {
   const navigate = useNavigate();
+  const search = Route.useSearch();
   const queryClient = useQueryClient();
   const { data: me, isLoading: meLoading } = useMe();
-  const [section, setSection] = useState<AdminSection>("dashboard");
+  const [section, setSection] = useState<AdminSection>(
+    search.section === "disputes" ? "disputes" : "dashboard",
+  );
   const [matchPage, setMatchPage] = useState(0);
   const [officePage, setOfficePage] = useState(0);
   const [lostPage, setLostPage] = useState(0);
@@ -138,6 +197,10 @@ function AdminDashboard() {
   const [dateRange, setDateRange] = useState<DashboardRange>("30d");
   const [pendingRoleChange, setPendingRoleChange] = useState<PendingRoleChange>(null);
   const [imagePreview, setImagePreview] = useState<ImagePreview>(null);
+  const [selectedDisputeId, setSelectedDisputeId] = useState<string | null>(
+    search.disputeId ?? null,
+  );
+  const [disputeNotes, setDisputeNotes] = useState("");
 
   const isSuperadmin = me?.role === "superadmin";
   const isAdmin = me?.role === "admin";
@@ -208,6 +271,152 @@ function AdminDashboard() {
       if (error) throw error;
       return (data ?? []) as AdminUser[];
     },
+  });
+
+  const disputesQuery = useQuery({
+    queryKey: ["admin-disputes"],
+    enabled: canView && section === "disputes",
+    refetchInterval: 15_000,
+    queryFn: async (): Promise<AdminDispute[]> => {
+      const { data, error } = await supabase
+        .from("disputes")
+        .select(
+          "id,lost_id,found_id,raised_by,reason,description,evidence_path,status,resolution,admin_notes,created_at,updated_at,resolved_at",
+        )
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+
+      const rows = (data ?? []) as Omit<
+        AdminDispute,
+        | "reporter_name"
+        | "lost_description"
+        | "lost_photo"
+        | "found_description"
+        | "found_photo"
+        | "evidence_url"
+      >[];
+      if (!rows.length) return [];
+
+      const [lostResult, foundResult, profileResult] = await Promise.all([
+        supabase
+          .from("lost_items")
+          .select("id,description,photo_path")
+          .in("id", [...new Set(rows.map((row) => row.lost_id))]),
+        supabase
+          .from("found_items")
+          .select("id,description,photo_path")
+          .in("id", [...new Set(rows.map((row) => row.found_id))]),
+        supabase
+          .from("profiles")
+          .select("id,full_name")
+          .in("id", [...new Set(rows.map((row) => row.raised_by))]),
+      ]);
+      const relatedError = lostResult.error ?? foundResult.error ?? profileResult.error;
+      if (relatedError) throw relatedError;
+
+      const evidencePaths = [
+        ...new Set(rows.flatMap((row) => (row.evidence_path ? [row.evidence_path] : []))),
+      ];
+      const evidenceResult = evidencePaths.length
+        ? await supabase.storage.from("dispute-evidence").createSignedUrls(evidencePaths, 3600)
+        : { data: [], error: null };
+      if (evidenceResult.error) throw evidenceResult.error;
+
+      const lostById = new Map((lostResult.data ?? []).map((item) => [item.id, item]));
+      const foundById = new Map((foundResult.data ?? []).map((item) => [item.id, item]));
+      const profileById = new Map(
+        (profileResult.data ?? []).map((profile) => [profile.id, profile]),
+      );
+      const paths = rows.flatMap((row) => [
+        lostById.get(row.lost_id)?.photo_path,
+        foundById.get(row.found_id)?.photo_path,
+      ]);
+      const photos = await signedUrls(paths);
+      const evidenceUrls = new Map(
+        (evidenceResult.data ?? [])
+          .filter((entry) => entry.path && entry.signedUrl)
+          .map((entry) => [entry.path!, entry.signedUrl!]),
+      );
+      return rows.map((row) => {
+        const lost = lostById.get(row.lost_id);
+        const found = foundById.get(row.found_id);
+        return {
+          ...row,
+          reporter_name: profileById.get(row.raised_by)?.full_name || "Campus user",
+          lost_description: lost?.description ?? null,
+          lost_photo: lost?.photo_path ? (photos[lost.photo_path] ?? null) : null,
+          found_description: found?.description ?? null,
+          found_photo: found?.photo_path ? (photos[found.photo_path] ?? null) : null,
+          evidence_url: row.evidence_path ? (evidenceUrls.get(row.evidence_path) ?? null) : null,
+        };
+      });
+    },
+  });
+
+  const selectedDispute =
+    disputesQuery.data?.find((dispute) => dispute.id === selectedDisputeId) ??
+    disputesQuery.data?.[0] ??
+    null;
+
+  const disputeUpdatesQuery = useQuery({
+    queryKey: ["admin-dispute-updates", selectedDispute?.id],
+    enabled: canView && section === "disputes" && !!selectedDispute,
+    refetchInterval: 15_000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("dispute_updates")
+        .select("id,author_name,author_role,update_type,message,created_at")
+        .eq("dispute_id", selectedDispute!.id)
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      return (data ?? []) as AdminDisputeUpdate[];
+    },
+  });
+
+  const disputeContextQuery = useQuery({
+    queryKey: ["admin-dispute-context", selectedDispute?.id],
+    enabled: canView && section === "disputes" && !!selectedDispute,
+    queryFn: async (): Promise<AdminDisputeContext | null> => {
+      const { data, error } = await supabase.rpc("admin_get_dispute_context", {
+        p_dispute_id: selectedDispute!.id,
+      });
+      if (error) throw error;
+      return ((data ?? []) as unknown as AdminDisputeContext[])[0] ?? null;
+    },
+  });
+
+  const updateDispute = useMutation({
+    mutationFn: async (action: DisputeAction) => {
+      if (!selectedDispute) throw new Error("Select a dispute to review.");
+      const { error } = await supabase.rpc("admin_update_dispute", {
+        p_dispute_id: selectedDispute.id,
+        p_action: action,
+        p_admin_notes: disputeNotes.trim() || null,
+      });
+      if (error) throw error;
+    },
+    onSuccess: async (_, action) => {
+      setDisputeNotes("");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-disputes"] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-dispute-updates", selectedDispute?.id] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-dispute-context", selectedDispute?.id] }),
+        queryClient.invalidateQueries({ queryKey: ["user-notifications", me?.id] }),
+        queryClient.invalidateQueries({ queryKey: ["match-dispute"] }),
+        queryClient.invalidateQueries({ queryKey: ["match-dispute-updates"] }),
+        queryClient.invalidateQueries({ queryKey: ["finder-ownership-claim"] }),
+        queryClient.invalidateQueries({ queryKey: ["lost-matches"] }),
+        queryClient.invalidateQueries({ queryKey: ["match-details"] }),
+        queryClient.invalidateQueries({ queryKey: ["pending-ownership-claims"] }),
+      ]);
+      toast.success(
+        action === "request_information"
+          ? "Information request sent to the student."
+          : "Dispute decision saved and participants notified.",
+      );
+    },
+    onError: (error) =>
+      toast.error(error instanceof Error ? error.message : "Could not update this dispute."),
   });
 
   const matchesQuery = useQuery({
@@ -462,7 +671,29 @@ function AdminDashboard() {
             />
           )}
 
-          {section === "disputes" && <EmptySection title="No disputes yet" message="Dispute management will be available here when disputes are added to the app." />}
+          {section === "disputes" && (
+            <DisputesSection
+              disputes={disputesQuery.data ?? []}
+              isLoading={disputesQuery.isLoading}
+              error={disputesQuery.error}
+              selected={selectedDispute}
+              onSelect={(dispute) => {
+                setSelectedDisputeId(dispute.id);
+                setDisputeNotes(dispute.admin_notes ?? "");
+              }}
+              updates={disputeUpdatesQuery.data ?? []}
+              updatesLoading={disputeUpdatesQuery.isLoading}
+              updatesError={disputeUpdatesQuery.error}
+              context={disputeContextQuery.data ?? null}
+              contextLoading={disputeContextQuery.isLoading}
+              contextError={disputeContextQuery.error}
+              notes={disputeNotes}
+              setNotes={setDisputeNotes}
+              isSaving={updateDispute.isPending}
+              onAction={(action) => updateDispute.mutate(action)}
+              onImage={setImagePreview}
+            />
+          )}
 
           {section === "users" && (
             <UsersSection
@@ -574,6 +805,440 @@ function sectionDescription(section: AdminSection) {
     case "office": return "Items currently kept by the Lost & Found office.";
     case "settings": return "Configure matching behavior.";
   }
+}
+
+function DisputesSection({
+  disputes,
+  isLoading,
+  error,
+  selected,
+  onSelect,
+  updates,
+  updatesLoading,
+  updatesError,
+  context,
+  contextLoading,
+  contextError,
+  notes,
+  setNotes,
+  isSaving,
+  onAction,
+  onImage,
+}: {
+  disputes: AdminDispute[];
+  isLoading: boolean;
+  error: Error | null;
+  selected: AdminDispute | null;
+  onSelect: (dispute: AdminDispute) => void;
+  updates: AdminDisputeUpdate[];
+  updatesLoading: boolean;
+  updatesError: Error | null;
+  context: AdminDisputeContext | null;
+  contextLoading: boolean;
+  contextError: Error | null;
+  notes: string;
+  setNotes: (notes: string) => void;
+  isSaving: boolean;
+  onAction: (action: DisputeAction) => void;
+  onImage: (preview: NonNullable<ImagePreview>) => void;
+}) {
+  const activeCount = disputes.filter((dispute) => dispute.status !== "resolved").length;
+  return (
+    <div className="grid gap-5 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(0,1.8fr)]">
+      <section className="panel h-fit overflow-hidden">
+        <div className="flex items-center justify-between border-b-2 border-foreground p-4">
+          <div>
+            <h2 className="text-xl font-bold">Dispute cases</h2>
+            <p className="text-sm text-muted-foreground">
+              {activeCount} open · {disputes.length - activeCount} resolved
+            </p>
+          </div>
+          <MessageSquareWarning className="h-5 w-5" />
+        </div>
+        {error ? (
+          <ErrorBanner message={`Disputes could not be loaded: ${error.message}`} />
+        ) : isLoading ? (
+          <LoadingRows />
+        ) : disputes.length === 0 ? (
+          <div className="p-8 text-center">
+            <p className="font-semibold">No dispute cases yet</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Cases raised by students and finders will appear here.
+            </p>
+          </div>
+        ) : (
+          <div className="max-h-[70vh] space-y-2 overflow-y-auto p-3">
+            {disputes.map((dispute) => (
+              <button
+                type="button"
+                key={dispute.id}
+                aria-pressed={selected?.id === dispute.id}
+                onClick={() => onSelect(dispute)}
+                className={`w-full rounded-lg border-2 p-3 text-left transition-colors ${
+                  selected?.id === dispute.id
+                    ? "border-foreground bg-accent"
+                    : "border-foreground/30 hover:border-foreground"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-bold">{shortText(dispute.description, 54)}</span>
+                  <DisputeStatusBadge status={dispute.status} />
+                </div>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  {dispute.reporter_name} · {disputeReasonLabel(dispute.reason)}
+                </p>
+                <time
+                  className="mt-1 block text-xs text-muted-foreground"
+                  dateTime={dispute.created_at}
+                >
+                  {new Date(dispute.created_at).toLocaleString()}
+                </time>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {!selected ? (
+        <section className="panel flex min-h-64 items-center justify-center p-8 text-center text-muted-foreground">
+          Select a case to review its reports, evidence, and history.
+        </section>
+      ) : (
+        <section className="panel min-w-0 space-y-5 p-4 sm:p-6">
+          <header className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-foreground pb-4">
+            <div>
+              <p className="text-sm font-bold uppercase tracking-wide text-muted-foreground">
+                {selected.status === "resolved" ? "Resolved case" : "Admin review"}
+              </p>
+              <h2 className="mt-1 break-all text-2xl font-bold">
+                Dispute {selected.id.slice(0, 8).toUpperCase()}
+              </h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Raised by {selected.reporter_name} · {disputeReasonLabel(selected.reason)}
+              </p>
+            </div>
+            <DisputeStatusBadge status={selected.status} />
+          </header>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <AdminDisputeItem
+              title="Lost report"
+              description={selected.lost_description}
+              photo={selected.lost_photo}
+              onImage={onImage}
+            />
+            <AdminDisputeItem
+              title="Found report"
+              description={selected.found_description}
+              photo={selected.found_photo}
+              onImage={onImage}
+            />
+          </div>
+
+          <section className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-lg border-2 border-foreground p-3">
+              <p className="text-xs font-semibold uppercase text-muted-foreground">Match score</p>
+              <p className="mt-1 text-xl font-bold">
+                {contextLoading
+                  ? "Loading…"
+                  : context?.match_score == null
+                    ? "Unavailable"
+                    : `${Math.round(Number(context.match_score) * 100)}%`}
+              </p>
+            </div>
+            <div className="rounded-lg border-2 border-foreground p-3">
+              <p className="text-xs font-semibold uppercase text-muted-foreground">Verification</p>
+              <p className="mt-1 font-bold">
+                {contextLoading
+                  ? "Loading…"
+                  : context?.verification_status
+                    ? `${context.verification_status.replace("_", " ")} · ${context.verification_attempts ?? 0} attempts`
+                    : "No claim"}
+              </p>
+            </div>
+            <div className="rounded-lg border-2 border-foreground p-3">
+              <p className="text-xs font-semibold uppercase text-muted-foreground">
+                Handover history
+              </p>
+              <p className="mt-1 font-bold">
+                {contextLoading
+                  ? "Loading…"
+                  : context?.handover_history.length
+                    ? `${context.handover_history.length} update${context.handover_history.length === 1 ? "" : "s"}`
+                    : "No handovers"}
+              </p>
+            </div>
+          </section>
+          {contextError && (
+            <ErrorBanner message={`Match context could not be loaded: ${contextError.message}`} />
+          )}
+
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,0.8fr)]">
+            <div className="space-y-4">
+              <article className="rounded-lg border-2 border-foreground p-4">
+                <h3 className="font-bold">Student&apos;s description</h3>
+                <p className="mt-2 whitespace-pre-wrap text-sm">{selected.description}</p>
+                {selected.evidence_url && (
+                  <a
+                    href={selected.evidence_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-3 inline-flex items-center gap-2 text-sm font-semibold underline"
+                  >
+                    <FileImage className="h-4 w-4" /> Open evidence photo
+                  </a>
+                )}
+              </article>
+              <div>
+                <h3 className="mb-2 font-bold">Case history</h3>
+                {updatesError ? (
+                  <ErrorBanner
+                    message={`Case history could not be loaded: ${updatesError.message}`}
+                  />
+                ) : updatesLoading ? (
+                  <LoadingRows />
+                ) : updates.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No case updates yet.</p>
+                ) : (
+                  <ol className="space-y-2">
+                    {updates.map((update) => (
+                      <li key={update.id} className="rounded-lg border border-foreground/30 p-3">
+                        <div className="flex flex-wrap justify-between gap-2 text-xs">
+                          <span className="font-bold">
+                            {update.author_name} · {disputeUpdateLabel(update.update_type)}
+                          </span>
+                          <time className="text-muted-foreground" dateTime={update.created_at}>
+                            {new Date(update.created_at).toLocaleString()}
+                          </time>
+                        </div>
+                        <p className="mt-2 whitespace-pre-wrap text-sm">{update.message}</p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <section>
+                <h3 className="mb-2 font-bold">Messages</h3>
+                {!context?.messages.length ? (
+                  <p className="text-sm text-muted-foreground">No match messages.</p>
+                ) : (
+                  <ol className="max-h-64 space-y-2 overflow-y-auto">
+                    {context.messages.slice(-10).map((message, index) => (
+                      <li
+                        key={`${message.created_at}-${index}`}
+                        className="rounded-lg border border-foreground/30 p-3"
+                      >
+                        <div className="flex justify-between gap-2 text-xs text-muted-foreground">
+                          <span>Participant {message.sender_id.slice(0, 8)}</span>
+                          <time dateTime={message.created_at}>
+                            {new Date(message.created_at).toLocaleString()}
+                          </time>
+                        </div>
+                        <p className="mt-2 whitespace-pre-wrap text-sm">{message.content}</p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
+              <section>
+                <h3 className="mb-2 font-bold">Handover history</h3>
+                {!context?.handover_history.length ? (
+                  <p className="text-sm text-muted-foreground">No handover has been proposed.</p>
+                ) : (
+                  <ol className="space-y-2">
+                    {context.handover_history.map((handover, index) => (
+                      <li
+                        key={`${handover.created_at}-${index}`}
+                        className="rounded-lg border border-foreground/30 p-3 text-sm"
+                      >
+                        <p className="font-semibold">
+                          {handover.status} · {handover.location}
+                        </p>
+                        <p className="mt-1 text-muted-foreground">
+                          {new Date(
+                            `${handover.handover_date}T${handover.handover_time}`,
+                          ).toLocaleString()}
+                        </p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
+            </div>
+
+            <aside className="space-y-3 rounded-lg border-2 border-foreground bg-muted/40 p-4">
+              <h3 className="font-bold">Admin notes and decision</h3>
+              {selected.admin_notes && selected.status === "resolved" && (
+                <p className="rounded-md bg-background p-3 text-sm">
+                  Previous notes: {selected.admin_notes}
+                </p>
+              )}
+              <Textarea
+                value={notes}
+                onChange={(event) => setNotes(event.target.value)}
+                maxLength={2000}
+                disabled={selected.status === "resolved" || isSaving}
+                placeholder="Add notes or explain what information is needed…"
+                className="min-h-28 border-2 border-foreground bg-background"
+                aria-label="Admin notes"
+              />
+              {selected.resolution && (
+                <p className="rounded-md border border-foreground/30 bg-background p-3 text-sm font-semibold">
+                  {disputeResolutionLabel(selected.resolution)}
+                </p>
+              )}
+              {!contextLoading && !context?.verification_status && (
+                <p className="text-xs text-muted-foreground">
+                  No ownership claim is available to approve or reject for this case.
+                </p>
+              )}
+              {selected.status !== "resolved" ? (
+                <div className="grid gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="border-2 border-foreground"
+                    disabled={isSaving || notes.trim().length === 0}
+                    onClick={() => onAction("request_information")}
+                  >
+                    <Send /> Request information
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ink"
+                    disabled={isSaving || contextLoading || !context?.verification_status}
+                    onClick={() => onAction("approve_claim")}
+                  >
+                    <Check /> Approve claim
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={isSaving || contextLoading || !context?.verification_status}
+                    onClick={() => onAction("reject_claim")}
+                  >
+                    <X /> Reject claim
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="border-2 border-foreground"
+                    disabled={isSaving}
+                    onClick={() => onAction("close_without_action")}
+                  >
+                    Close without action
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  This case is resolved. Its decision and conversation history remain available.
+                </p>
+              )}
+              {isSaving && (
+                <p role="status" className="flex items-center gap-2 text-sm">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Saving case update…
+                </p>
+              )}
+            </aside>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function DisputeStatusBadge({ status }: { status: DisputeStatus }) {
+  const label =
+    status === "under_review" ? "Under review" : status === "open" ? "Open" : "Resolved";
+  return (
+    <Badge
+      variant={
+        status === "resolved" ? "secondary" : status === "under_review" ? "outline" : "default"
+      }
+      className="shrink-0"
+    >
+      {label}
+    </Badge>
+  );
+}
+
+function disputeReasonLabel(reason: DisputeReason) {
+  switch (reason) {
+    case "ownership":
+      return "Ownership or claim decision";
+    case "handover":
+      return "Handover issue";
+    case "item_condition":
+      return "Item condition or description";
+    case "conduct":
+      return "User conduct";
+    case "other":
+      return "Other";
+  }
+}
+
+function disputeResolutionLabel(resolution: DisputeResolution) {
+  switch (resolution) {
+    case "claim_approved":
+      return "Ownership claim approved by an administrator";
+    case "claim_rejected":
+      return "Ownership claim rejected by an administrator";
+    case "closed_without_action":
+      return "Closed without action";
+  }
+}
+
+function disputeUpdateLabel(updateType: AdminDisputeUpdate["update_type"]) {
+  switch (updateType) {
+    case "submitted":
+      return "Dispute submitted";
+    case "information_requested":
+      return "Information requested";
+    case "response":
+      return "Student response";
+    case "decision":
+      return "Admin decision";
+  }
+}
+
+function AdminDisputeItem({
+  title,
+  description,
+  photo,
+  onImage,
+}: {
+  title: string;
+  description: string | null;
+  photo: string | null;
+  onImage: (preview: NonNullable<ImagePreview>) => void;
+}) {
+  return (
+    <article className="overflow-hidden rounded-lg border-2 border-foreground">
+      {photo ? (
+        <button
+          type="button"
+          onClick={() => onImage({ url: photo, title })}
+          aria-label={`Enlarge ${title} photo`}
+          className="block h-36 w-full bg-muted"
+        >
+          <img src={photo} alt={title} className="h-full w-full object-cover" />
+        </button>
+      ) : (
+        <div className="flex h-24 items-center justify-center bg-muted text-sm text-muted-foreground">
+          No photo provided
+        </div>
+      )}
+      <div className="p-3">
+        <h3 className="text-sm font-bold">{title}</h3>
+        <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-sm">
+          {description || "No description provided."}
+        </p>
+      </div>
+    </article>
+  );
 }
 
 function DashboardSection({

@@ -55,8 +55,9 @@ default. To configure one superadmin:
    `/admin`.
 
 The dashboard has sidebar sections for the overview, disputes, users, reports,
-matching performance, office-held items, and settings. Disputes are currently
-an empty placeholder. The overview loads counts and
+matching performance, office-held items, and settings. The Disputes section
+lists student cases and lets admins request information, approve or reject an
+ownership claim, or close a case without action. The overview loads counts and
 report charts from Supabase and supports 7-day, 30-day, 90-day, and all-time
 ranges. The reports section shows lost and found items side by side; matching
 performance shows paginated `score_comparison` rows with found and optional
@@ -139,12 +140,16 @@ reminders, and completion. Notifications are created by database triggers and
 link to the related match; unread notifications can be marked read individually
 or all at once.
 
-Run `supabase/notification-service.sql` in the Supabase SQL Editor after
-`fixes.sql`, `ownership-verification.sql`, and `handover-workflow.sql`. The app
-checks for handover reminders within 24 hours of an accepted handover while a
-user is signed in. Notifications are in-app only; email, SMS, and browser push
-delivery are not configured. Dispute decisions are supported by the notification
-schema, but the current app has no dispute workflow to generate them yet.
+Run `supabase/notification-service.sql` after `fixes.sql`,
+`ownership-verification.sql`, and `handover-workflow.sql`. Then run
+`supabase/disputes-workflow.sql` after `admin-dashboard.sql` and the notification
+service migration. Students and finders can raise a case from the match screen,
+attach an optional private evidence photo, and respond to admin information
+requests. Administrators can review the reports, match score, verification
+attempts, messages, handover history, and case updates. Case decisions create
+in-app notifications for participants. The app checks for handover reminders
+within 24 hours of an accepted handover while a user is signed in. Notifications
+are in-app only; email, SMS, and browser push delivery are not configured.
 
 ## Deploy to Netlify
 

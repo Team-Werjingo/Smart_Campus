@@ -212,7 +212,15 @@ export function AppNav({
       return;
     }
 
-    if (notification.lost_id && notification.found_id) {
+    if (notification.dispute_id && (me?.role === "admin" || me?.role === "superadmin")) {
+      await navigate({
+        to: "/admin",
+        search: {
+          section: "disputes",
+          disputeId: notification.dispute_id,
+        },
+      });
+    } else if (notification.lost_id && notification.found_id) {
       await navigate({
         to: "/match/$lostId/$foundId",
         params: {
