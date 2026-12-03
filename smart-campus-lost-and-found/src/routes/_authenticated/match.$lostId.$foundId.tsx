@@ -559,7 +559,6 @@ function MatchDetails() {
               <HandoverPanel
                 lostId={lostId}
                 foundId={foundId}
-                meId={me.id}
                 isFinder={isFinder}
                 onCompleted={() => {
                   setShowChat(false);

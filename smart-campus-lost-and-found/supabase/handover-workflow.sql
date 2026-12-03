@@ -19,6 +19,16 @@ create table if not exists public.item_handovers (
   primary key (lost_id, found_id)
 );
 
+-- Normalize outstanding proposals created by older versions: the finder proposes,
+-- then the owner responds.
+update public.item_handovers h
+set proposer_id = fi.user_id,
+    updated_at = now()
+from public.found_items fi
+where fi.id = h.found_id
+  and h.status = 'proposed'
+  and h.proposer_id <> fi.user_id;
+
 alter table public.item_handovers enable row level security;
 revoke all on public.item_handovers from public, anon, authenticated;
 
@@ -89,6 +99,85 @@ as $$
     and auth.uid() in (li.user_id, fi.user_id)
 $$;
 
+create or replace function public.list_handover_notifications()
+returns table (
+  lost_id uuid,
+  found_id uuid,
+  notification text,
+  updated_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select h.lost_id,
+         h.found_id,
+         case
+           when h.status = 'proposed' and h.proposer_id <> auth.uid()
+             then 'The finder proposed a handover for "' ||
+               left(coalesce(nullif(trim(fi.description), ''), nullif(trim(li.description), ''), 'item'), 50) ||
+               '". Review the location and time.'
+           when h.status = 'accepted'
+                and li.user_id = auth.uid()
+                and h.finder_confirmed_at is not null
+                and h.owner_confirmed_at is null
+             then 'The finder confirmed "' ||
+               left(coalesce(nullif(trim(fi.description), ''), nullif(trim(li.description), ''), 'the item'), 50) ||
+               '". Confirm that you received it.'
+           when h.status = 'accepted'
+                and fi.user_id = auth.uid()
+                and h.owner_confirmed_at is not null
+                and h.finder_confirmed_at is null
+             then 'The owner confirmed receiving "' ||
+               left(coalesce(nullif(trim(li.description), ''), nullif(trim(fi.description), ''), 'the item'), 50) ||
+               '". Confirm that you handed it over.'
+           when h.status = 'accepted'
+                and h.proposer_id = auth.uid()
+                and h.finder_confirmed_at is null
+             then 'The owner accepted your handover proposal for "' ||
+               left(coalesce(nullif(trim(fi.description), ''), nullif(trim(li.description), ''), 'item'), 50) ||
+               '".'
+           when h.status = 'declined' and h.proposer_id = auth.uid()
+             then 'The owner declined your proposal for "' ||
+               left(coalesce(nullif(trim(fi.description), ''), nullif(trim(li.description), ''), 'item'), 50) ||
+               '". You can suggest another time.'
+         end,
+         h.updated_at
+  from public.item_handovers h
+  join public.lost_items li on li.id = h.lost_id
+  join public.found_items fi on fi.id = h.found_id
+  join public.ownership_verifications ov
+    on ov.lost_id = h.lost_id
+   and ov.found_id = h.found_id
+   and ov.status = 'verified'
+  where auth.uid() in (li.user_id, fi.user_id)
+    and li.status = 'open'
+    and fi.status = 'open'
+    and (
+      (h.status = 'proposed' and h.proposer_id <> auth.uid())
+      or (
+        h.status = 'accepted'
+        and h.proposer_id = auth.uid()
+        and h.finder_confirmed_at is null
+      )
+      or (h.status = 'declined' and h.proposer_id = auth.uid())
+      or (
+        h.status = 'accepted'
+        and (
+          (li.user_id = auth.uid()
+            and h.finder_confirmed_at is not null
+            and h.owner_confirmed_at is null)
+          or
+          (fi.user_id = auth.uid()
+            and h.owner_confirmed_at is not null
+            and h.finder_confirmed_at is null)
+        )
+      )
+    )
+  order by h.updated_at desc
+$$;
+
 create or replace function public.propose_item_handover(
   p_lost_id uuid,
   p_found_id uuid,
@@ -126,9 +215,9 @@ begin
       and li.status = 'open'
       and fi.status = 'open'
       and fi.kept_with = 'finder'
-      and auth.uid() in (li.user_id, fi.user_id)
+      and fi.user_id = auth.uid()
   ) then
-    raise exception 'Only the verified owner or finder can arrange an open handover';
+    raise exception 'Only the finder can propose a handover for an open verified match';
   end if;
 
   insert into public.item_handovers (
@@ -186,7 +275,8 @@ begin
     and fi.id = h.found_id
     and li.status = 'open'
     and fi.status = 'open'
-    and auth.uid() in (li.user_id, fi.user_id)
+    and li.user_id = auth.uid()
+    and h.proposer_id = fi.user_id
   returning h.status into v_status;
 
   if v_status is null then
@@ -349,11 +439,13 @@ as $$
 $$;
 
 revoke all on function public.get_item_handover(uuid, uuid) from public, anon;
+revoke all on function public.list_handover_notifications() from public, anon;
 revoke all on function public.propose_item_handover(uuid, uuid, text, date, time) from public, anon;
 revoke all on function public.respond_to_item_handover(uuid, uuid, boolean) from public, anon;
 revoke all on function public.confirm_item_handover(uuid, uuid) from public, anon;
 revoke all on function public.submit_handover_feedback(uuid, uuid, smallint, text) from public, anon;
 grant execute on function public.get_item_handover(uuid, uuid) to authenticated;
+grant execute on function public.list_handover_notifications() to authenticated;
 grant execute on function public.propose_item_handover(uuid, uuid, text, date, time) to authenticated;
 grant execute on function public.respond_to_item_handover(uuid, uuid, boolean) to authenticated;
 grant execute on function public.confirm_item_handover(uuid, uuid) to authenticated;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -76,6 +76,50 @@ export function AppNav({
   const [profileOpen, setProfileOpen] = useState(false);
   const [name, setName] = useState("");
   const [activeSection, setActiveSection] = useState("dashboard-section");
+  const knownHandoverNotifications = useRef<Set<string> | null>(null);
+
+  const handoverNotificationsQ = useQuery({
+    queryKey: ["handover-notifications", me?.id],
+    enabled: !!me,
+    refetchInterval: 15_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("list_handover_notifications");
+      if (error) throw error;
+      return (data ?? []) as {
+        lost_id: string;
+        found_id: string;
+        notification: string;
+        updated_at: string;
+      }[];
+    },
+  });
+  const handoverNotifications = handoverNotificationsQ.data ?? [];
+  const handoverNotificationsError =
+    handoverNotificationsQ.error instanceof Error
+      ? handoverNotificationsQ.error.message
+      : undefined;
+
+  useEffect(() => {
+    const notifications = handoverNotificationsQ.data;
+    if (!notifications) return;
+
+    const current = new Set(
+      notifications.map(
+        ({ lost_id, found_id, notification }) => `${lost_id}:${found_id}:${notification}`,
+      ),
+    );
+    if (knownHandoverNotifications.current) {
+      for (const notification of notifications) {
+        const key = `${notification.lost_id}:${notification.found_id}:${notification.notification}`;
+        if (!knownHandoverNotifications.current.has(key)) {
+          toast.info(notification.notification, {
+            description: "Open the notifications menu to review this handover update.",
+          });
+        }
+      }
+    }
+    knownHandoverNotifications.current = current;
+  }, [handoverNotificationsQ.data]);
 
   useEffect(() => {
     if (profileOpen) setName(me?.full_name ?? "");
@@ -145,6 +189,7 @@ export function AppNav({
     .join("")
     .toUpperCase();
   const isDashboard = location.pathname === "/dashboard";
+  const notificationCount = pendingClaimsCount + handoverNotifications.length;
 
   function toggleAdminDashboard() {
     navigate({ to: location.pathname === "/admin" ? "/dashboard" : "/admin" });
@@ -208,32 +253,57 @@ export function AppNav({
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label={
-                pendingClaimsCount
-                  ? `Notifications, ${pendingClaimsCount} claims need review`
+                notificationCount
+                  ? `Notifications, ${notificationCount} updates need attention`
                   : "Notifications"
               }
               className="relative flex h-10 w-10 items-center justify-center rounded-xl border-[1.5px] border-foreground bg-card shadow-[3px_3px_0_#181412] transition-transform hover:-translate-y-0.5"
             >
               <Bell className="h-5 w-5" />
-              {pendingClaimsCount > 0 && (
+              {notificationCount > 0 && (
                 <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full border border-white bg-primary px-1 text-[10px] font-bold text-white">
-                  {pendingClaimsCount > 9 ? "9+" : pendingClaimsCount}
+                  {notificationCount > 9 ? "9+" : notificationCount}
                 </span>
               )}
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-72 border-2 border-foreground">
               <DropdownMenuLabel>Notifications</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              {pendingClaimsCount > 0 ? (
+              {pendingClaimsCount > 0 && (
                 <DropdownMenuItem onClick={onClaims}>
                   {pendingClaimsCount} ownership {pendingClaimsCount === 1 ? "claim" : "claims"}{" "}
                   need review
                 </DropdownMenuItem>
-              ) : (
-                <div className="px-2 py-2 text-sm text-muted-foreground">
-                  No ownership claims need review.
+              )}
+              {handoverNotifications.map((notification) => (
+                <DropdownMenuItem
+                  key={`${notification.lost_id}:${notification.found_id}:${notification.notification}`}
+                  onClick={() =>
+                    void navigate({
+                      to: "/match/$lostId/$foundId",
+                      params: {
+                        lostId: notification.lost_id,
+                        foundId: notification.found_id,
+                      },
+                    })
+                  }
+                  className="whitespace-normal"
+                >
+                  {notification.notification}
+                </DropdownMenuItem>
+              ))}
+              {handoverNotificationsError && (
+                <div role="alert" className="px-2 py-2 text-sm text-destructive">
+                  Handover notifications unavailable: {handoverNotificationsError}
                 </div>
               )}
+              {pendingClaimsCount === 0 &&
+                handoverNotifications.length === 0 &&
+                !handoverNotificationsError && (
+                  <div className="px-2 py-2 text-sm text-muted-foreground">
+                    No new notifications.
+                  </div>
+                )}
             </DropdownMenuContent>
           </DropdownMenu>
           <DropdownMenu>

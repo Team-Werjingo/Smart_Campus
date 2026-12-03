@@ -39,13 +39,11 @@ function formatHandoverTime(date: string, time: string) {
 export function HandoverPanel({
   lostId,
   foundId,
-  meId,
   isFinder,
   onCompleted,
 }: {
   lostId: string;
   foundId: string;
-  meId: string;
   isFinder: boolean;
   onCompleted: () => void;
 }) {
@@ -98,7 +96,11 @@ export function HandoverPanel({
     };
   }, [foundId, lostId, queryClient]);
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey });
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey }),
+      queryClient.invalidateQueries({ queryKey: ["handover-notifications"] }),
+    ]);
   const proposal = useMutation({
     mutationFn: async () => {
       const { error } = await supabase.rpc("propose_item_handover", {
@@ -184,7 +186,6 @@ export function HandoverPanel({
   });
 
   const handover = handoverQuery.data;
-  const isProposer = handover?.proposer_id === meId;
   const isAwaitingResponse = handover?.status === "proposed";
   const myConfirmation = isFinder ? handover?.finder_confirmed_at : handover?.owner_confirmed_at;
 
@@ -193,7 +194,8 @@ export function HandoverPanel({
       <div>
         <h2 className="text-2xl font-bold">Arrange handover</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Agree on a public campus location, date, and time with the other person.
+          The finder proposes a public campus location, date, and time. The owner is notified and
+          can accept or decline.
         </p>
       </div>
 
@@ -292,9 +294,9 @@ export function HandoverPanel({
                 {formatHandoverTime(handover.handover_date, handover.handover_time)}
               </p>
               {isAwaitingResponse ? (
-                isProposer ? (
+                isFinder ? (
                   <p className="text-sm text-muted-foreground">
-                    Waiting for the other person to respond.
+                    Your proposal was sent. The owner will be notified and can accept or decline.
                   </p>
                 ) : (
                   <div className="flex flex-wrap gap-2">
@@ -341,67 +343,74 @@ export function HandoverPanel({
                 </div>
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  The proposal was declined. Either person can suggest a new time.
+                  The proposal was declined. The finder can suggest another time.
                 </p>
               )}
             </div>
           )}
 
-          <form
-            className="space-y-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              proposal.mutate();
-            }}
-          >
-            <h3 className="font-semibold">
-              {handover ? "Propose an alternative" : "Propose a handover"}
-            </h3>
-            <label className="block space-y-1 text-sm">
-              <span>Public meeting place</span>
-              <select
-                value={location}
-                onChange={(event) => {
-                  const selected = locations.find((option) => option === event.target.value);
-                  if (selected) setLocation(selected);
-                }}
-                className="h-10 w-full rounded-md border border-foreground bg-background px-3"
-              >
-                {locations.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="grid gap-3 sm:grid-cols-2">
+          {isFinder && (!handover || handover.status === "declined") ? (
+            <form
+              className="space-y-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                proposal.mutate();
+              }}
+            >
+              <h3 className="font-semibold">
+                {handover ? "Propose an alternative" : "Propose a handover"}
+              </h3>
               <label className="block space-y-1 text-sm">
-                <span>Date</span>
-                <Input
-                  type="date"
-                  min={localDateString()}
-                  required
-                  value={date}
-                  onChange={(event) => setDate(event.target.value)}
-                  className="border border-foreground"
-                />
+                <span>Public meeting place</span>
+                <select
+                  value={location}
+                  onChange={(event) => {
+                    const selected = locations.find((option) => option === event.target.value);
+                    if (selected) setLocation(selected);
+                  }}
+                  className="h-10 w-full rounded-md border border-foreground bg-background px-3"
+                >
+                  {locations.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
               </label>
-              <label className="block space-y-1 text-sm">
-                <span>Time</span>
-                <Input
-                  type="time"
-                  required
-                  value={time}
-                  onChange={(event) => setTime(event.target.value)}
-                  className="border border-foreground"
-                />
-              </label>
-            </div>
-            <Button type="submit" variant="ink" disabled={proposal.isPending}>
-              {proposal.isPending && <Loader2 className="animate-spin" />}
-              Propose handover
-            </Button>
-          </form>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1 text-sm">
+                  <span>Date</span>
+                  <Input
+                    type="date"
+                    min={localDateString()}
+                    required
+                    value={date}
+                    onChange={(event) => setDate(event.target.value)}
+                    className="border border-foreground"
+                  />
+                </label>
+                <label className="block space-y-1 text-sm">
+                  <span>Time</span>
+                  <Input
+                    type="time"
+                    required
+                    value={time}
+                    onChange={(event) => setTime(event.target.value)}
+                    className="border border-foreground"
+                  />
+                </label>
+              </div>
+              <Button type="submit" variant="ink" disabled={proposal.isPending}>
+                {proposal.isPending && <Loader2 className="animate-spin" />}
+                Propose handover
+              </Button>
+            </form>
+          ) : !handover && !isFinder ? (
+            <p className="rounded-lg border border-dashed border-foreground p-4 text-sm text-muted-foreground">
+              Waiting for the finder to propose a handover. You’ll receive a dashboard notification
+              when they do.
+            </p>
+          ) : null}
 
           {handover?.status === "accepted" && (
             <p className="text-xs text-muted-foreground">
