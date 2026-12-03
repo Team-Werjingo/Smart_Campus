@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Send,
   Users,
+  X,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
