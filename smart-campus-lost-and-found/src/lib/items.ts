@@ -29,25 +29,43 @@ export function shortText(text: string | null | undefined, max = 60, fallback = 
   return t.length > max ? `${t.slice(0, max).trim()}…` : t;
 }
 
-function dismissedMatchesStorageKey(userId: string) {
-  return `campus-found-dismissed-matches:${userId}`;
+export function excludeDismissedMatches<
+  T extends { lost_id: string; found_id: string },
+  D extends { lost_id: string; found_id: string },
+>(matches: T[], dismissed: D[]): T[] {
+  const dismissedKeys = new Set(dismissed.map(({ lost_id, found_id }) => `${lost_id}:${found_id}`));
+  return matches.filter((match) => !dismissedKeys.has(`${match.lost_id}:${match.found_id}`));
 }
 
-export function getDismissedMatchKeys(userId: string): string[] {
-  const saved = localStorage.getItem(dismissedMatchesStorageKey(userId));
-  if (!saved) return [];
+export async function dismissMatch(lostId: string, foundId: string) {
+  const { error } = await supabase.rpc("dismiss_suggested_match", {
+    p_lost_id: lostId,
+    p_found_id: foundId,
+  });
+  if (error) throw error;
+}
+
+export async function syncLegacyDismissedMatches(userId: string) {
+  if (typeof window === "undefined") return;
+
+  const storageKey = `campus-found-dismissed-matches:${userId}`;
+  const saved = window.localStorage.getItem(storageKey);
+  if (!saved) return;
 
   const parsed: unknown = JSON.parse(saved);
   if (!Array.isArray(parsed) || !parsed.every((key): key is string => typeof key === "string")) {
-    return [];
+    throw new Error("Saved dismissed-match data in this browser is invalid.");
   }
-  return parsed;
-}
 
-export function dismissMatchForUser(userId: string, lostId: string, foundId: string) {
-  const dismissed = new Set(getDismissedMatchKeys(userId));
-  dismissed.add(`${lostId}:${foundId}`);
-  localStorage.setItem(dismissedMatchesStorageKey(userId), JSON.stringify([...dismissed]));
+  for (const key of parsed) {
+    const parts = key.split(":");
+    const [lostId, foundId] = parts;
+    if (lostId && foundId && parts.length === 2) {
+      await dismissMatch(lostId, foundId);
+    }
+  }
+
+  window.localStorage.removeItem(storageKey);
 }
 
 export async function triggerMatching(

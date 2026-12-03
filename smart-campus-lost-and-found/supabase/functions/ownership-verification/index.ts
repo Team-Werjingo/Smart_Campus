@@ -219,6 +219,19 @@ Deno.serve(async (request) => {
         403,
       );
     }
+    const { data: dismissal, error: dismissalError } = await admin
+      .from("dismissed_matches")
+      .select("lost_id")
+      .eq("lost_id", input.lost_id)
+      .eq("found_id", input.found_id)
+      .maybeSingle();
+    if (dismissalError) throw dismissalError;
+    if (dismissal) {
+      return reply({
+        status: "rejected",
+        decision_note: "This match has been closed.",
+      });
+    }
     if (
       row.lost.status !== "open" ||
       row.found.status !== "open" ||

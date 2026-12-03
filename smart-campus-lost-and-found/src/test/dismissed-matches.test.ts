@@ -1,27 +1,18 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { dismissMatchForUser, getDismissedMatchKeys } from "@/lib/items";
+import { describe, expect, it } from "vitest";
+import { excludeDismissedMatches } from "@/lib/items";
 
 describe("dismissed matches", () => {
-  beforeEach(() => {
-    localStorage.clear();
-  });
+  it("filters closed lost/found pairs without hiding other matches for the same report", () => {
+    const matches = [
+      { lost_id: "lost-1", found_id: "found-1", score: 0.9 },
+      { lost_id: "lost-1", found_id: "found-2", score: 0.8 },
+      { lost_id: "lost-2", found_id: "found-1", score: 0.7 },
+    ];
+    const dismissed = [{ lost_id: "lost-1", found_id: "found-1" }];
 
-  it("remembers a dismissed match for the current user", () => {
-    dismissMatchForUser("user-1", "lost-1", "found-1");
-
-    expect(getDismissedMatchKeys("user-1")).toEqual(["lost-1:found-1"]);
-  });
-
-  it("does not duplicate dismissed matches", () => {
-    dismissMatchForUser("user-1", "lost-1", "found-1");
-    dismissMatchForUser("user-1", "lost-1", "found-1");
-
-    expect(getDismissedMatchKeys("user-1")).toEqual(["lost-1:found-1"]);
-  });
-
-  it("keeps dismissed matches scoped to each account", () => {
-    dismissMatchForUser("user-1", "lost-1", "found-1");
-
-    expect(getDismissedMatchKeys("user-2")).toEqual([]);
+    expect(excludeDismissedMatches(matches, dismissed)).toEqual([
+      { lost_id: "lost-1", found_id: "found-2", score: 0.8 },
+      { lost_id: "lost-2", found_id: "found-1", score: 0.7 },
+    ]);
   });
 });

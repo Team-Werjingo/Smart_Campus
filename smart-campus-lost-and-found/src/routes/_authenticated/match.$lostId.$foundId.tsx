@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
@@ -19,7 +19,7 @@ import { HandoverPanel } from "@/components/HandoverPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
-import { dismissMatchForUser, signedUrls, timeAgo } from "@/lib/items";
+import { dismissMatch as persistMatchDismissal, signedUrls, timeAgo } from "@/lib/items";
 
 export const Route = createFileRoute("/_authenticated/match/$lostId/$foundId")({
   head: () => ({
@@ -54,6 +54,7 @@ type MatchDetailsData = {
   };
   lostPhoto: string | null;
   foundPhoto: string | null;
+  closed: boolean;
 };
 
 type ClaimStatus = "pending" | "awaiting_finder" | "verified" | "rejected";
@@ -81,6 +82,7 @@ async function verificationErrorMessage(error: unknown) {
 function MatchDetails() {
   const { lostId, foundId } = useParams({ from: "/_authenticated/match/$lostId/$foundId" });
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { data: me } = useMe();
   const [verification, setVerification] = useState<
     | { screen: "challenge"; questions: string[]; answers: string[] }
@@ -91,18 +93,19 @@ function MatchDetails() {
   const [showChat, setShowChat] = useState(false);
   const [decisionNote, setDecisionNote] = useState("");
 
-  function dismissMatch() {
+  async function dismissMatch() {
     if (!me) {
       toast.error("Sign in again before dismissing this match.");
       return;
     }
 
     try {
-      dismissMatchForUser(me.id, lostId, foundId);
+      await persistMatchDismissal(lostId, foundId);
+      await queryClient.invalidateQueries({ queryKey: ["lost-matches"] });
       void navigate({ to: "/dashboard" });
     } catch (error) {
       console.error("Could not dismiss suggested match", error);
-      toast.error("Could not remove this match from your dashboard.");
+      toast.error(error instanceof Error ? error.message : "Could not close this match.");
     }
   }
 
@@ -203,9 +206,17 @@ function MatchDetails() {
       if (row.lost.user_id !== me!.id && row.found.user_id !== me!.id) {
         throw new Error("You do not have access to this match.");
       }
+      const { data: dismissal, error: dismissalError } = await supabase
+        .from("dismissed_matches")
+        .select("lost_id")
+        .eq("lost_id", lostId)
+        .eq("found_id", foundId)
+        .maybeSingle();
+      if (dismissalError) throw dismissalError;
       const photoUrls = await signedUrls([row.lost.photo_path, row.found.photo_path]);
       return {
         ...row,
+        closed: !!dismissal,
         lostPhoto: row.lost.photo_path ? (photoUrls[row.lost.photo_path] ?? null) : null,
         foundPhoto: row.found.photo_path ? (photoUrls[row.found.photo_path] ?? null) : null,
       };
@@ -227,9 +238,11 @@ function MatchDetails() {
     },
   });
   const finderClaim = finderClaimQ.data;
-  const chatUnlocked = isFinder
-    ? finderClaim?.status === "verified"
-    : verification?.screen === "result" && verification.status === "verified";
+  const chatUnlocked =
+    !match?.closed &&
+    (isFinder
+      ? finderClaim?.status === "verified"
+      : verification?.screen === "result" && verification.status === "verified");
   const score = match ? Math.round(Number(match.score) * 100) : null;
 
   async function reviewClaim(approve: boolean) {
@@ -243,7 +256,11 @@ function MatchDetails() {
       });
       if (error) throw error;
       await finderClaimQ.refetch();
+      await matchQ.refetch();
+      await queryClient.invalidateQueries({ queryKey: ["lost-matches"] });
+      await queryClient.invalidateQueries({ queryKey: ["pending-ownership-claims"] });
       if (approve) setShowChat(true);
+      else setShowChat(false);
       toast.success(approve ? "Claim approved. Chat is now open." : "Claim declined.");
     } catch (error) {
       console.error("Could not review ownership claim", error);
@@ -305,48 +322,60 @@ function MatchDetails() {
                 The current score compares your lost-item description with the found-item photo.
                 Location and time similarity are shown above but are not scored separately.
               </div>
-              {match.found.kept_with === "office" ? (
-                <div className="flex items-center gap-2 rounded-lg border-2 border-foreground p-3 text-sm font-medium">
-                  <Building2 className="h-4 w-4 shrink-0" /> This item is at the Lost & Found
-                  Office.
-                </div>
-              ) : !isFinder ? (
-                <Button
-                  variant="ink"
-                  className="w-full"
-                  disabled={verificationBusy}
-                  onClick={() => void beginVerification()}
+              {match.closed ? (
+                <div
+                  role="status"
+                  className="rounded-lg border-2 border-foreground bg-muted p-4 text-sm font-medium"
                 >
-                  <MessageCircle />
-                  {verificationBusy
-                    ? "Loading…"
-                    : verification?.screen === "result"
-                      ? verification.status === "awaiting_finder"
-                        ? "Refresh claim status"
-                        : "View claim decision"
-                      : "Claim match"}
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full border-2 border-foreground"
-                onClick={dismissMatch}
-              >
-                Not my item
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full border-2 border-foreground"
-                disabled
-                title="Concern reporting is not available yet"
-              >
-                <ShieldAlert /> Report concern (coming soon)
-              </Button>
+                  This match is closed. It has been removed from the active matches list, and
+                  messaging is disabled.
+                </div>
+              ) : (
+                <>
+                  {match.found.kept_with === "office" ? (
+                    <div className="flex items-center gap-2 rounded-lg border-2 border-foreground p-3 text-sm font-medium">
+                      <Building2 className="h-4 w-4 shrink-0" /> This item is at the Lost & Found
+                      Office.
+                    </div>
+                  ) : !isFinder ? (
+                    <Button
+                      variant="ink"
+                      className="w-full"
+                      disabled={verificationBusy}
+                      onClick={() => void beginVerification()}
+                    >
+                      <MessageCircle />
+                      {verificationBusy
+                        ? "Loading…"
+                        : verification?.screen === "result"
+                          ? verification.status === "awaiting_finder"
+                            ? "Refresh claim status"
+                            : "View claim decision"
+                          : "Claim match"}
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full border-2 border-foreground"
+                    onClick={() => void dismissMatch()}
+                  >
+                    Not my item
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full border-2 border-foreground"
+                    disabled
+                    title="Concern reporting is not available yet"
+                  >
+                    <ShieldAlert /> Report concern (coming soon)
+                  </Button>
+                </>
+              )}
             </section>
 
-            {isFinder && (
+            {isFinder && !match.closed && (
               <section className="panel space-y-4 p-5">
                 <h2 className="border-b-2 border-foreground pb-2 text-2xl font-bold">
                   Ownership claim review
@@ -435,7 +464,7 @@ function MatchDetails() {
               </section>
             )}
 
-            {!isFinder && verification?.screen === "challenge" && (
+            {!match.closed && !isFinder && verification?.screen === "challenge" && (
               <section className="panel space-y-4 p-5">
                 <p className="rounded-lg border-2 border-dashed border-foreground p-3 text-sm">
                   Your answers will be sent to the finder. They decide whether to approve your
@@ -494,7 +523,7 @@ function MatchDetails() {
               </section>
             )}
 
-            {!isFinder && verification?.screen === "result" && (
+            {!match.closed && !isFinder && verification?.screen === "result" && (
               <section aria-live="polite" className="panel space-y-3 p-5">
                 <h2 className="text-2xl font-bold">Claim status</h2>
                 {verification.status === "verified" ? (
@@ -526,7 +555,7 @@ function MatchDetails() {
               </section>
             )}
 
-            {chatUnlocked && me && match.found.kept_with === "finder" && (
+            {!match.closed && chatUnlocked && me && match.found.kept_with === "finder" && (
               <HandoverPanel
                 lostId={lostId}
                 foundId={foundId}
@@ -540,6 +569,7 @@ function MatchDetails() {
             )}
 
             {showChat &&
+              !match.closed &&
               chatUnlocked &&
               me &&
               match.found.kept_with === "finder" &&

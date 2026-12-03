@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, Building2, Lock, Hand, MessageCircle } from "lucide-react";
@@ -12,10 +12,11 @@ import { Badge } from "@/components/ui/badge";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { MATCHES_PER_ITEM } from "@/lib/campus";
 import {
-  getDismissedMatchKeys,
+  excludeDismissedMatches,
   loadConversations,
   shortText,
   signedUrls,
+  syncLegacyDismissedMatches,
   timeAgo,
   type Conversation,
 } from "@/lib/items";
@@ -67,21 +68,6 @@ function Dashboard() {
   const [chat, setChat] = useState<OpenChat>(null);
   const [privateHints, setPrivateHints] = useState<Record<string, string>>({});
   const [savingHintId, setSavingHintId] = useState<string | null>(null);
-  const [dismissedMatches, setDismissedMatches] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (!me?.id) {
-      setDismissedMatches([]);
-      return;
-    }
-
-    try {
-      setDismissedMatches(getDismissedMatchKeys(me.id));
-    } catch (error) {
-      console.error("Could not load dismissed matches", error);
-      toast.error("Could not load your dismissed matches from this browser.");
-    }
-  }, [me?.id]);
 
   async function savePrivateHint(event: React.FormEvent<HTMLFormElement>, foundId: string) {
     event.preventDefault();
@@ -125,6 +111,13 @@ function Dashboard() {
     queryKey: ["lost-matches", me?.id],
     enabled: !!me,
     queryFn: async () => {
+      await syncLegacyDismissedMatches(me!.id);
+
+      const { data: dismissed, error: dismissedError } = await supabase
+        .from("dismissed_matches")
+        .select("lost_id, found_id");
+      if (dismissedError) throw dismissedError;
+
       const { data, error } = await supabase
         .from("score_comparison")
         .select(
@@ -138,7 +131,7 @@ function Dashboard() {
       if (error) throw error;
 
       const perItem = new Map<string, number>();
-      const rows = (data ?? []) as unknown as MatchRow[];
+      const rows = excludeDismissedMatches((data ?? []) as unknown as MatchRow[], dismissed ?? []);
       const top = rows.filter((m) => {
         if (!m.found) return false;
         const n = perItem.get(m.lost_id) ?? 0;
@@ -223,10 +216,7 @@ function Dashboard() {
     (r) => r.type === "found" && r.keptWith === "finder",
   );
   const firstName = me?.full_name?.split(" ")[0];
-  const dismissedMatchSet = new Set(dismissedMatches);
-  const visibleMatches = (matchesQ.data ?? []).filter(
-    (match) => !dismissedMatchSet.has(`${match.lost_id}:${match.found_id}`),
-  );
+  const visibleMatches = matchesQ.data ?? [];
 
   function convTitle(c: Conversation) {
     return shortText(c.found?.description, 40, "Found item");
@@ -327,6 +317,15 @@ function Dashboard() {
           <h2 className="mb-4 text-2xl font-bold md:text-3xl">Matches for your lost items</h2>
           {matchesQ.isLoading ? (
             <div className="h-40 animate-pulse rounded-xl border-[1.5px] border-foreground bg-muted" />
+          ) : matchesQ.isError ? (
+            <div role="alert" className="panel p-6 text-sm text-destructive">
+              <p>Could not load your matches: {matchesQ.error.message}</p>
+              <p className="mt-2 text-muted-foreground">
+                If the error says the table does not exist, run{" "}
+                <code>supabase/close-dismissed-matches.sql</code> in the Supabase SQL Editor after{" "}
+                <code>ownership-verification.sql</code>.
+              </p>
+            </div>
           ) : visibleMatches.length === 0 ? (
             <div className="panel p-6 text-sm text-muted-foreground">
               No matches yet. When a found item looks like yours, it’ll show up here.
