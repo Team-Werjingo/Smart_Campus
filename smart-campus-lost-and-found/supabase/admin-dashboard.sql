@@ -6,6 +6,9 @@ alter table public.profiles
   add column if not exists role text not null default 'user';
 
 alter table public.profiles
+  add column if not exists avatar_path text;
+
+alter table public.profiles
   drop constraint if exists profiles_role_check;
 alter table public.profiles
   add constraint profiles_role_check check (role in ('user', 'admin', 'superadmin'));
@@ -73,12 +76,12 @@ drop function if exists public.is_superadmin_with_mfa();
 drop function if exists public.has_admin_mfa();
 drop table if exists public.admin_mfa_sessions;
 
--- Client users may only read their own profile and edit their display name.
+-- Client users may only read their own profile and edit their display name and avatar path.
 -- Role changes are only possible through set_user_role() below.
 alter table public.profiles enable row level security;
 revoke all on public.profiles from public, anon, authenticated;
 grant select on public.profiles to authenticated;
-grant update (full_name) on public.profiles to authenticated;
+grant update (full_name, avatar_path) on public.profiles to authenticated;
 
 drop policy if exists profiles_read_self_or_admin on public.profiles;
 create policy profiles_read_self_or_admin on public.profiles

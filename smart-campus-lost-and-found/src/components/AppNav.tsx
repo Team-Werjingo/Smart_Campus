@@ -12,11 +12,12 @@ import {
   UserRound,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { compressImage } from "@/lib/image-compression";
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   Dialog,
   DialogContent,
@@ -33,6 +34,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+const MAX_AVATAR_FILE_SIZE = 5 * 1024 * 1024;
+const AVATAR_FILE_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+};
+
 export function useMe() {
   return useQuery({
     queryKey: ["me"],
@@ -46,15 +54,26 @@ export function useMe() {
         console.error("Could not check the configured superadmin account:", bootstrapError);
       const { data, error } = await supabase
         .from("profiles")
-        .select("full_name, role")
+        .select("full_name, role, avatar_path")
         .eq("id", auth.user.id)
         .maybeSingle();
       if (error) throw error;
+      const avatarPath = (data?.avatar_path as string | null | undefined) ?? null;
+      let avatarUrl: string | null = null;
+      if (avatarPath) {
+        const { data: signedAvatar, error: avatarError } = await supabase.storage
+          .from("profile-images")
+          .createSignedUrl(avatarPath, 3600);
+        if (avatarError) throw avatarError;
+        avatarUrl = signedAvatar.signedUrl;
+      }
       return {
         id: auth.user.id,
         email: auth.user.email ?? "",
         full_name: (data?.full_name as string | undefined) ?? "",
         role: (data?.role as "user" | "admin" | "superadmin" | undefined) ?? "user",
+        avatar_path: avatarPath,
+        avatar_url: avatarUrl,
       };
     },
   });
@@ -75,6 +94,9 @@ export function AppNav({
   const { data: me } = useMe();
   const [profileOpen, setProfileOpen] = useState(false);
   const [name, setName] = useState("");
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
   const [activeSection, setActiveSection] = useState("dashboard-section");
   const knownNotificationIds = useRef<{ userId: string; ids: Set<string> } | null>(null);
 
@@ -127,8 +149,21 @@ export function AppNav({
   }, [notificationsQ.data, me?.id]);
 
   useEffect(() => {
-    if (profileOpen) setName(me?.full_name ?? "");
+    if (profileOpen) {
+      setName(me?.full_name ?? "");
+      setAvatarFile(null);
+    }
   }, [profileOpen, me?.full_name]);
+
+  useEffect(() => {
+    if (!avatarFile) {
+      setAvatarPreview(null);
+      return;
+    }
+    const previewUrl = URL.createObjectURL(avatarFile);
+    setAvatarPreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [avatarFile]);
 
   useEffect(() => {
     if (location.pathname !== "/dashboard") return;
@@ -154,20 +189,57 @@ export function AppNav({
     return () => observer.disconnect();
   }, [location.pathname]);
 
-  const saveName = useMutation({
-    mutationFn: async (fullName: string) => {
+  const saveProfile = useMutation({
+    mutationFn: async ({ fullName, photo }: { fullName: string; photo: File | null }) => {
+      let avatarPath: string | null = null;
+      if (photo) {
+        const compressedPhoto = await compressImage(photo);
+        if (compressedPhoto.size > MAX_AVATAR_FILE_SIZE) {
+          throw new Error("Profile picture must be smaller than 5 MB");
+        }
+        const extension = AVATAR_FILE_EXTENSIONS[compressedPhoto.type];
+        if (!extension) throw new Error("Choose a JPG, PNG, or WebP image");
+        avatarPath = `${me!.id}/${crypto.randomUUID()}.${extension}`;
+        const { error: uploadError } = await supabase.storage
+          .from("profile-images")
+          .upload(avatarPath, compressedPhoto, {
+            contentType: compressedPhoto.type,
+            upsert: false,
+          });
+        if (uploadError) throw uploadError;
+      }
+
       const { error } = await supabase
         .from("profiles")
-        .update({ full_name: fullName })
+        .update({
+          full_name: fullName,
+          ...(avatarPath ? { avatar_path: avatarPath } : {}),
+        })
         .eq("id", me!.id);
-      if (error) throw error;
+      if (error) {
+        if (avatarPath) {
+          const { error: cleanupError } = await supabase.storage
+            .from("profile-images")
+            .remove([avatarPath]);
+          if (cleanupError)
+            console.error("Could not remove the unlinked profile photo:", cleanupError);
+        }
+        throw error;
+      }
+
+      if (avatarPath && me?.avatar_path) {
+        const { error: removeError } = await supabase.storage
+          .from("profile-images")
+          .remove([me.avatar_path]);
+        if (removeError) console.error("Could not remove the previous profile photo:", removeError);
+      }
     },
     onSuccess: () => {
-      toast.success("Name updated");
+      toast.success("Profile updated");
       queryClient.invalidateQueries({ queryKey: ["me"] });
       setProfileOpen(false);
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not update name"),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not update profile"),
   });
 
   async function signOut() {
@@ -184,7 +256,22 @@ export function AppNav({
       toast.error("Name cannot be empty");
       return;
     }
-    saveName.mutate(clean);
+    saveProfile.mutate({ fullName: clean, photo: avatarFile });
+  }
+
+  function onAvatarChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = "";
+    if (!file) return;
+    if (!Object.prototype.hasOwnProperty.call(AVATAR_FILE_EXTENSIONS, file.type)) {
+      toast.error("Choose a JPG, PNG, or WebP image");
+      return;
+    }
+    if (file.size > MAX_AVATAR_FILE_SIZE) {
+      toast.error("Profile picture must be smaller than 5 MB");
+      return;
+    }
+    setAvatarFile(file);
   }
 
   const initials = (me?.full_name || me?.email || "?")
@@ -395,6 +482,7 @@ export function AppNav({
               className="rounded-full border-2 border-foreground"
             >
               <Avatar className="h-9 w-9">
+                <AvatarImage src={me?.avatar_url ?? undefined} alt="Profile picture" />
                 <AvatarFallback className="bg-accent font-bold">{initials}</AvatarFallback>
               </Avatar>
             </DropdownMenuTrigger>
@@ -435,6 +523,34 @@ export function AppNav({
             <DialogDescription>{me?.email}</DialogDescription>
           </DialogHeader>
           <form onSubmit={onSave} className="space-y-4">
+            <div className="flex items-center gap-4">
+              <Avatar className="h-16 w-16 border-2 border-foreground">
+                <AvatarImage
+                  src={avatarPreview ?? me?.avatar_url ?? undefined}
+                  alt="Profile picture preview"
+                />
+                <AvatarFallback className="bg-accent font-bold">{initials}</AvatarFallback>
+              </Avatar>
+              <div className="space-y-1.5">
+                <Label htmlFor="profile-photo">Profile picture</Label>
+                <input
+                  ref={avatarInputRef}
+                  id="profile-photo"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={onAvatarChange}
+                  className="sr-only"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => avatarInputRef.current?.click()}
+                >
+                  {avatarFile ? "Choose another photo" : "Choose photo"}
+                </Button>
+                <p className="text-xs text-muted-foreground">JPG, PNG, or WebP; up to 5 MB</p>
+              </div>
+            </div>
             <div className="space-y-1.5">
               <Label htmlFor="profile-name">Full name</Label>
               <Input
@@ -450,9 +566,9 @@ export function AppNav({
               variant="hero"
               size="lg"
               className="w-full"
-              disabled={saveName.isPending}
+              disabled={saveProfile.isPending}
             >
-              {saveName.isPending && <Loader2 className="animate-spin" />} Save name
+              {saveProfile.isPending && <Loader2 className="animate-spin" />} Save changes
             </Button>
           </form>
         </DialogContent>
