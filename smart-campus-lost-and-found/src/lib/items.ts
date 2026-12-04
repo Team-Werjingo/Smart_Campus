@@ -3,13 +3,12 @@ import { supabase } from "@/integrations/supabase/client";
 // Storage bucket for item photos. Create it in Supabase dashboard -> Storage -> New bucket
 // (name: report-images, keep it private). The SQL in supabase/fixes.sql does this for you.
 export const IMAGE_BUCKET = "report-images";
-export const AVATAR_BUCKET = "profile-avatars";
 
-export async function signedUrls(paths: (string | null | undefined)[], bucket = IMAGE_BUCKET) {
+export async function signedUrls(paths: (string | null | undefined)[]) {
   const clean = [...new Set(paths.filter(Boolean) as string[])];
   const map: Record<string, string> = {};
   if (!clean.length) return map;
-  const { data } = await supabase.storage.from(bucket).createSignedUrls(clean, 3600);
+  const { data } = await supabase.storage.from(IMAGE_BUCKET).createSignedUrls(clean, 3600);
   data?.forEach((d) => {
     if (d.path && d.signedUrl) map[d.path] = d.signedUrl;
   });
