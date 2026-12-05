@@ -11,7 +11,7 @@ const QUESTION_COUNT = 3;
 const MAX_PROVIDER_UNAVAILABLE_RETRIES = 2;
 
 type Question = { question: string; answer: string; alternatives: string[] };
-type Action = "challenge" | "submit";
+type Action = "challenge" | "submit" | "status";
 
 class ProviderRequestError extends Error {
   constructor(
@@ -147,11 +147,9 @@ Deno.serve(async (request) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    const groqApiKey = Deno.env.get("GROQ_API_KEY");
     if (!supabaseUrl || !anonKey || !serviceRoleKey) {
       throw new Error("Supabase function environment is incomplete");
     }
-    if (!groqApiKey) return reply({ error: "Groq verification is not configured yet." }, 503);
 
     const token = authorization.slice("Bearer ".length);
     const authClient = createClient(supabaseUrl, anonKey, {
@@ -168,7 +166,9 @@ Deno.serve(async (request) => {
       answers?: unknown;
     };
     if (
-      (input.action !== "challenge" && input.action !== "submit") ||
+      (input.action !== "challenge" &&
+        input.action !== "submit" &&
+        input.action !== "status") ||
       typeof input.lost_id !== "string" ||
       !UUID_PATTERN.test(input.lost_id) ||
       typeof input.found_id !== "string" ||
@@ -246,7 +246,7 @@ Deno.serve(async (request) => {
       found_id: input.found_id,
       claimant_id: authData.user.id,
     };
-    let { data: verification, error: verificationError } = await admin
+    const { data: initialVerification, error: verificationError } = await admin
       .from("ownership_verifications")
       .select("questions, answer_key, claimant_answers, attempts, status, decision_note")
       .eq("lost_id", input.lost_id)
@@ -254,6 +254,18 @@ Deno.serve(async (request) => {
       .eq("claimant_id", authData.user.id)
       .maybeSingle();
     if (verificationError) throw verificationError;
+    let verification = initialVerification;
+
+    if (action === "status") {
+      return reply(
+        verification
+          ? {
+              status: verification.status,
+              decision_note: verification.decision_note,
+            }
+          : { status: "none" },
+      );
+    }
 
     if (action === "submit" && !verification) {
       return reply({ error: "Load the ownership questions before submitting answers." }, 409);
@@ -282,6 +294,8 @@ Deno.serve(async (request) => {
       if (!image) throw new Error("Could not load the found-item photo");
 
       const imageBytes = new Uint8Array(await image.arrayBuffer());
+      const groqApiKey = Deno.env.get("GROQ_API_KEY");
+      if (!groqApiKey) return reply({ error: "Groq verification is not configured yet." }, 503);
       const generated = (await groqJson(
         groqApiKey,
         `You create ownership-verification challenges for lost property. Inspect the attached found-item photo for context, then use the private finder-provided clue as the source of truth. Generate exactly three concise questions about distinctive details that cannot be answered from the visible photo alone. Each expected answer must be supported by the private clue. Avoid generic object-category questions. Do not ask for personal data. Each question must have one short expected answer and up to three acceptable alternative phrasings. Return only JSON with shape {"questions":[{"question":"...","answer":"...","alternatives":["..."]}]}. Do not include the answers in the question text.\n\nPRIVATE FINDER CLUE (never show to the claimant): ${privateHint.hint}`,

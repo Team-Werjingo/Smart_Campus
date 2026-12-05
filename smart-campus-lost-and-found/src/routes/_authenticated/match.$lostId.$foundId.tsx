@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowLeft,
@@ -259,9 +259,46 @@ function MatchDetails() {
 
   const match = matchQ.data;
   const isFinder = !!me && !!match && match.found.user_id === me.id;
+  const claimantClaimQ = useQuery({
+    queryKey: ["claimant-ownership-status", lostId, foundId, me?.id],
+    enabled: !!me && !!match && !isFinder,
+    refetchInterval: 15_000,
+    refetchOnMount: "always",
+    queryFn: async (): Promise<
+      | { status: Exclude<ClaimStatus, "pending">; decisionNote: string | null }
+      | null
+    > => {
+      const { data, error } = await supabase.functions.invoke("ownership-verification", {
+        body: { action: "status", lost_id: lostId, found_id: foundId },
+      });
+      if (error) throw error;
+      const response = data as {
+        status: ClaimStatus | "none";
+        decision_note?: string | null;
+      };
+      if (response.status === "none" || response.status === "pending") return null;
+      return {
+        status: response.status,
+        decisionNote: response.decision_note ?? null,
+      };
+    },
+  });
+  useEffect(() => {
+    const claim = claimantClaimQ.data;
+    if (claim) {
+      setVerification({
+        screen: "result",
+        status: claim.status,
+        decisionNote: claim.decisionNote,
+      });
+    }
+  }, [claimantClaimQ.data]);
+
   const finderClaimQ = useQuery({
     queryKey: ["finder-ownership-claim", lostId, foundId, me?.id],
     enabled: isFinder,
+    refetchInterval: 15_000,
+    refetchOnMount: "always",
     queryFn: async (): Promise<FinderClaim | null> => {
       const { data, error } = await supabase.rpc("get_ownership_claim_for_finder", {
         p_lost_id: lostId,
@@ -861,6 +898,25 @@ function MatchDetails() {
                     remain hidden.
                   </p>
                 </form>
+              </section>
+            )}
+
+            {!match.closed && !isFinder && claimantClaimQ.isError && (
+              <section role="alert" className="panel space-y-3 p-4 text-sm text-destructive">
+                <p>
+                  Could not refresh your claim status:{" "}
+                  {claimantClaimQ.error instanceof Error
+                    ? claimantClaimQ.error.message
+                    : "Please try again."}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={claimantClaimQ.isFetching}
+                  onClick={() => void claimantClaimQ.refetch()}
+                >
+                  {claimantClaimQ.isFetching ? "Refreshing…" : "Refresh claim status"}
+                </Button>
               </section>
             )}
 
