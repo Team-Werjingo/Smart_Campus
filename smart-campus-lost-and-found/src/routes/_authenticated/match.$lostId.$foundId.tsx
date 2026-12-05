@@ -522,15 +522,6 @@ function MatchDetails() {
                   >
                     Not my item
                   </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="w-full border-2 border-foreground"
-                    disabled
-                    title="Concern reporting is not available yet"
-                  >
-                    <ShieldAlert /> Report concern (coming soon)
-                  </Button>
                 </>
               )}
             </section>

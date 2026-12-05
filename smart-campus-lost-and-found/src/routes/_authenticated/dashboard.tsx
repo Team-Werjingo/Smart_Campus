@@ -66,33 +66,6 @@ function Dashboard() {
   const { data: me } = useMe();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [chat, setChat] = useState<OpenChat>(null);
-  const [privateHints, setPrivateHints] = useState<Record<string, string>>({});
-  const [savingHintId, setSavingHintId] = useState<string | null>(null);
-
-  async function savePrivateHint(event: React.FormEvent<HTMLFormElement>, foundId: string) {
-    event.preventDefault();
-    const hint = privateHints[foundId]?.trim() ?? "";
-    if (hint.length < 10) {
-      toast.error("Add a private clue of at least 10 characters.");
-      return;
-    }
-
-    setSavingHintId(foundId);
-    try {
-      const { error } = await supabase.rpc("set_found_item_verification_hint", {
-        p_found_id: foundId,
-        p_hint: hint,
-      });
-      if (error) throw error;
-      toast.success("Private ownership clue saved.");
-      setPrivateHints((current) => ({ ...current, [foundId]: "" }));
-    } catch (error) {
-      console.error("Could not save private ownership clue", error);
-      toast.error(error instanceof Error ? error.message : "Could not save the private clue.");
-    } finally {
-      setSavingHintId(null);
-    }
-  }
 
   function openChat(lostId: string, foundId: string, title: string) {
     setChat({ lostId, foundId, title });
@@ -515,42 +488,6 @@ function Dashboard() {
                       {r.status === "returned" ? "Returned · case closed" : r.status}
                     </Badge>
                   </div>
-                  {r.type === "found" && r.keptWith === "finder" && r.status === "open" && (
-                    <details className="rounded-lg border border-foreground p-3">
-                      <summary className="cursor-pointer text-sm font-semibold">
-                        Add or update private ownership clue
-                      </summary>
-                      <form
-                        onSubmit={(event) => void savePrivateHint(event, r.id)}
-                        className="mt-3 space-y-2"
-                      >
-                        <label
-                          htmlFor={`private-hint-${r.id}`}
-                          className="text-xs text-muted-foreground"
-                        >
-                          Hidden from claimants; used to create ownership questions.
-                        </label>
-                        <textarea
-                          id={`private-hint-${r.id}`}
-                          required
-                          minLength={10}
-                          maxLength={500}
-                          value={privateHints[r.id] ?? ""}
-                          onChange={(event) =>
-                            setPrivateHints((current) => ({
-                              ...current,
-                              [r.id]: event.target.value,
-                            }))
-                          }
-                          className="min-h-20 w-full rounded-md border border-foreground bg-background p-2 text-sm"
-                          placeholder="Describe a distinctive detail only the owner is likely to know."
-                        />
-                        <Button type="submit" size="sm" disabled={savingHintId === r.id}>
-                          {savingHintId === r.id ? "Saving…" : "Save private clue"}
-                        </Button>
-                      </form>
-                    </details>
-                  )}
                 </div>
               ))}
             </div>
