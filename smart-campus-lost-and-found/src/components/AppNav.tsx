@@ -336,7 +336,7 @@ export function AppNav({
   return (
     <header className="sticky top-0 z-30 border-b-[1.5px] border-foreground bg-card/95 backdrop-blur">
       <div className="mx-auto flex h-[72px] max-w-7xl items-center justify-between gap-4 px-5">
-        <Logo />
+        <Logo to="/dashboard" />
         {isDashboard && (
           <nav
             aria-label="Dashboard sections"

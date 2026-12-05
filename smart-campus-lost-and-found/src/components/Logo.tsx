@@ -11,13 +11,15 @@ export function LogoMark({ className = "h-14 w-14" }: { className?: string }) {
 export function Logo({
   tagline = false,
   className = "",
+  to = "/",
 }: {
   tagline?: boolean;
   className?: string;
+  to?: "/" | "/dashboard";
 }) {
   return (
     <Link
-      to="/"
+      to={to}
       aria-label="CampusFound home"
       className={`inline-flex items-center gap-3 ${className}`}
     >
