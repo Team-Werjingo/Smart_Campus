@@ -20,6 +20,141 @@ alter table found_embeddings
   alter column image_embedding type extensions.vector(512) using null,
   alter column text_embedding type extensions.vector(512) using null;
 
+create or replace function public.jsonb_to_vector512(p_values jsonb)
+returns extensions.vector
+language sql
+immutable
+strict
+parallel safe
+set search_path = public, extensions
+as $$
+  select (
+    '[' || string_agg(component, ',' order by ordinal) || ']'
+  )::extensions.vector(512)
+  from jsonb_array_elements_text(p_values) with ordinality as parts(component, ordinal)
+$$;
+
+create or replace function public.l2normalize(p_embedding extensions.vector)
+returns extensions.vector
+language plpgsql
+immutable
+strict
+parallel safe
+set search_path = public, extensions
+as $$
+begin
+  return extensions.l2_normalize(p_embedding);
+end;
+$$;
+
+create or replace function public."centerAndNormalize"(
+  p_embedding extensions.vector,
+  p_mean extensions.vector
+)
+returns extensions.vector
+language sql
+immutable
+strict
+parallel safe
+set search_path = public, extensions
+as $$
+  select public.l2normalize(public.l2normalize(p_embedding) - p_mean)
+$$;
+
+create or replace function public."computeFeatures"(
+  p_text_emb extensions.vector,
+  p_image_emb extensions.vector,
+  p_config jsonb
+)
+returns jsonb
+language plpgsql
+immutable
+strict
+parallel safe
+set search_path = public, extensions
+as $$
+declare
+  v_centered_text extensions.vector(512);
+  v_centered_image extensions.vector(512);
+begin
+  v_centered_text := public."centerAndNormalize"(
+    p_text_emb,
+    public.jsonb_to_vector512(p_config -> 'muText')
+  );
+  v_centered_image := public."centerAndNormalize"(
+    p_image_emb,
+    public.jsonb_to_vector512(p_config -> 'muImage')
+  );
+
+  -- Add future features here by computing them and adding them to this object.
+  return jsonb_build_object(
+    'cosCentered',
+    -(v_centered_text <#> v_centered_image)
+  );
+end;
+$$;
+
+create or replace function public."scorePair"(
+  p_text_emb extensions.vector,
+  p_image_emb extensions.vector,
+  p_config jsonb
+)
+returns jsonb
+language plpgsql
+immutable
+strict
+parallel safe
+set search_path = public, extensions
+as $$
+declare
+  v_features jsonb;
+  v_weights jsonb;
+  v_feature record;
+  v_z double precision;
+  v_probability double precision;
+begin
+  v_features := public."computeFeatures"(p_text_emb, p_image_emb, p_config);
+  v_weights := p_config -> 'weights';
+  v_z := coalesce((v_weights ->> 'bias')::double precision, 0.0);
+
+  for v_feature in
+    select key, value
+    from jsonb_each(v_features)
+  loop
+    if v_weights ? v_feature.key then
+      v_z := v_z +
+        (v_weights ->> v_feature.key)::double precision *
+        v_feature.value::text::double precision;
+    end if;
+  end loop;
+
+  v_probability := case
+    when v_z >= 0 then 1.0 / (1.0 + exp(-v_z))
+    else exp(v_z) / (1.0 + exp(v_z))
+  end;
+
+  return jsonb_build_object(
+    'probability', v_probability,
+    'features', v_features
+  );
+end;
+$$;
+
+create or replace function public.match_score_config()
+returns jsonb
+language sql
+immutable
+parallel safe
+set search_path = public, extensions
+as $$
+  select jsonb_build_object(
+    'muText', to_jsonb(array_fill(0.0::real, array[512])),
+    'muImage', to_jsonb(array_fill(0.0::real, array[512])),
+    'weights', jsonb_build_object('bias', 0.0, 'cosCentered', 1.0),
+    'threshold', 0.5
+  )
+$$;
+
 create or replace function refresh_item_matches(p_type text, p_item_id uuid)
 returns void
 language plpgsql security definer
@@ -28,6 +163,7 @@ as $$
 declare
   v_threshold real;
   v_embedding extensions.vector(512);
+  v_config jsonb;
 begin
   select cosine_threshold into v_threshold
   from matching_settings
@@ -36,6 +172,13 @@ begin
   if v_threshold is null then
     raise exception 'Matching threshold is not configured';
   end if;
+
+  v_config := jsonb_set(
+    public.match_score_config(),
+    '{threshold}',
+    to_jsonb(v_threshold),
+    true
+  );
 
   if p_type = 'found' then
     select image_embedding into v_embedding
@@ -67,44 +210,25 @@ begin
     raise exception 'Unsupported item type: %', p_type;
   end if;
 
-  with candidate_logits as (
+  with candidate_scores as (
     select
       le.lost_id,
       fe.found_id,
-      100.0::double precision *
-        (1.0::double precision - (le.text_embedding <=> fe.image_embedding)) as logit
+      (public."scorePair"(
+        le.text_embedding,
+        fe.image_embedding,
+        v_config
+      ) ->> 'probability')::real as probability
     from lost_embeddings le
     join lost_items li on li.id = le.lost_id and li.status = 'open'
     join found_embeddings fe on fe.image_embedding is not null
     join found_items fi on fi.id = fe.found_id and fi.status = 'open'
     where p_type = 'found' or le.lost_id = p_item_id
-  ),
-  centered_logits as (
-    select
-      lost_id,
-      found_id,
-      logit,
-      max(logit) over (partition by lost_id) as max_logit
-    from candidate_logits
-  ),
-  candidate_weights as (
-    select
-      lost_id,
-      found_id,
-      exp(logit - max_logit) as weight
-    from centered_logits
-  ),
-  candidate_probabilities as (
-    select
-      lost_id,
-      found_id,
-      weight / sum(weight) over (partition by lost_id) as score
-    from candidate_weights
   )
   insert into score_comparison (lost_id, found_id, score)
-  select lost_id, found_id, score::real
-  from candidate_probabilities
-  where score > v_threshold
+  select lost_id, found_id, probability
+  from candidate_scores
+  where probability > (v_config ->> 'threshold')::real
   on conflict (lost_id, found_id) do update
     set score = excluded.score, created_at = now();
 end;
