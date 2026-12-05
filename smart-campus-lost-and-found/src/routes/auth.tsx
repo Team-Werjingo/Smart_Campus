@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Loader2, MailCheck } from "lucide-react";
+import { CircleCheck, Loader2, MailCheck } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,6 +27,42 @@ function getErrorMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
+function AuthSuccessDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-sm gap-4 border-2 border-[#1C1917] bg-white p-7 shadow-[5px_5px_0_#1C1917]">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#22c55e]">
+          <CircleCheck className="h-9 w-9 fill-[#22c55e] text-white" strokeWidth={2.5} />
+        </div>
+        <DialogHeader className="items-center text-center">
+          <DialogTitle className="font-display text-xl font-bold">{title}</DialogTitle>
+          <DialogDescription className="text-sm leading-5 text-[#292321]">
+            {description}
+          </DialogDescription>
+        </DialogHeader>
+        <Button
+          variant="hero"
+          size="lg"
+          className="w-full shadow-[3px_3px_0_#1C1917]"
+          onClick={() => onOpenChange(false)}
+        >
+          Okay
+        </Button>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
@@ -49,6 +85,7 @@ function AuthPage() {
   const [fullName, setFullName] = useState("");
   const [busy, setBusy] = useState(false);
   const [verificationLinkOpen, setVerificationLinkOpen] = useState(false);
+  const [passwordResetSentOpen, setPasswordResetSentOpen] = useState(false);
   const [verifiedOpen, setVerifiedOpen] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotError, setForgotError] = useState("");
@@ -152,8 +189,8 @@ function AuthPage() {
         redirectTo: getAuthRedirectUrl("/auth?flow=recovery"),
       });
       if (error) throw error;
-      toast.success("Password reset email sent. Check your inbox.");
       setForgotOpen(false);
+      setPasswordResetSentOpen(true);
     } catch (error) {
       setForgotError(getErrorMessage(error, "Could not send reset email"));
     } finally {
@@ -304,20 +341,19 @@ function AuthPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={verificationLinkOpen} onOpenChange={setVerificationLinkOpen}>
-        <DialogContent className="border-2 border-foreground">
-          <DialogHeader>
-            <div className="mb-2 flex h-11 w-11 items-center justify-center rounded-lg border-2 border-foreground bg-accent"><MailCheck className="h-5 w-5" /></div>
-            <DialogTitle>Verify your email</DialogTitle>
-            <DialogDescription>
-              A verification link was sent to <strong>{email}</strong>. Open the link to activate your account.
-            </DialogDescription>
-          </DialogHeader>
-          <Button variant="hero" size="lg" className="w-full" onClick={() => setVerificationLinkOpen(false)}>
-            Got it
-          </Button>
-        </DialogContent>
-      </Dialog>
+      <AuthSuccessDialog
+        open={verificationLinkOpen}
+        onOpenChange={setVerificationLinkOpen}
+        title="Verification Email Sent!"
+        description={`A verification email has been sent to ${email.trim()}. Please check your inbox and verify your account to proceed.`}
+      />
+
+      <AuthSuccessDialog
+        open={passwordResetSentOpen}
+        onOpenChange={setPasswordResetSentOpen}
+        title="Password Reset Link Sent"
+        description={`A password reset link has been successfully sent to ${email.trim()}. Please check your inbox and follow the instructions to reset your password.`}
+      />
 
       <Dialog open={verifiedOpen} onOpenChange={setVerifiedOpen}>
         <DialogContent className="border-2 border-foreground">
