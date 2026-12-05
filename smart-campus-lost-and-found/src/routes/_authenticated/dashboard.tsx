@@ -353,7 +353,7 @@ function Dashboard() {
                       </div>
                     )}
                     <span className="absolute left-3 top-3 rounded-full border-[1.5px] border-foreground bg-white px-3 py-1 font-mono text-[10px] font-bold uppercase shadow-[2px_2px_0_#181412]">
-                      {Math.round(Number(m.score) * 100)}% match
+                      {(Number(m.score) * 100).toFixed(2)}% confidence
                     </span>
                   </div>
                   <div className="space-y-3 border-t-[1.5px] border-foreground p-4">

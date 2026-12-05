@@ -296,7 +296,7 @@ begin
   end if;
 
   update public.matching_settings
-    set cosine_threshold = p_threshold
+    set cosine_threshold = round(p_threshold::numeric, 2)::real
     where singleton = true;
   if not found then
     raise exception 'Matching settings are not configured';

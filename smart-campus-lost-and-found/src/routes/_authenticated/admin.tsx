@@ -563,7 +563,9 @@ function AdminDashboard() {
     mutationFn: async () => {
       const value = Number(threshold);
       if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error("Enter a value between 0 and 1.");
-      const { error } = await supabase.rpc("set_matching_threshold", { p_threshold: value });
+      const { error } = await supabase.rpc("set_matching_threshold", {
+        p_threshold: Number(value.toFixed(2)),
+      });
       if (error) throw error;
     },
     onSuccess: async () => {
@@ -1505,7 +1507,7 @@ function MatchingSection({
                   <p className="mt-2 text-xs text-muted-foreground">Lost item · {match.lost?.status ?? "—"}</p>
                 </div>
                 <div className="flex justify-start lg:justify-center">
-                  <Badge className="border-2 border-foreground bg-primary text-primary-foreground">{Math.round(Number(match.score) * 100)}% similarity</Badge>
+                  <Badge className="border-2 border-foreground bg-primary text-primary-foreground">{(Number(match.score) * 100).toFixed(2)}% confidence</Badge>
                 </div>
                 <div className="flex min-w-0 items-start gap-3">
                   {match.lostPhoto && <MatchImage url={match.lostPhoto} label={shortText(match.lost?.description, 40, "Lost item")} onImage={onImage} />}
@@ -1590,18 +1592,29 @@ function SettingsSection({
   onSave: () => void;
 }) {
   if (!isSuperadmin) return <EmptySection title="No settings available" message="Only the superadmin can change matching settings." />;
+  const displayedThreshold =
+    threshold !== "" && Number.isFinite(Number(threshold))
+      ? (Number(threshold) * 100).toFixed(2)
+      : currentThreshold === undefined
+        ? "—"
+        : (currentThreshold * 100).toFixed(2);
+
   return (
     <section className="panel max-w-3xl p-5">
       <div className="mb-5 flex items-center gap-3">
         <SlidersHorizontal className="h-6 w-6" />
         <div>
           <h2 className="text-xl font-bold">Matching threshold</h2>
-          <p className="text-sm text-muted-foreground">Set the minimum cosine similarity for future matches.</p>
+          <p className="text-sm text-muted-foreground">
+            Set the minimum relative confidence for future matches (0.01 increments; enter 0.30 for 30.00%).
+          </p>
         </div>
       </div>
       {error && <ErrorBanner message="Matching threshold is unavailable. Check matching_settings permissions." />}
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); onSave(); }}>
-        <Label htmlFor="match-threshold">Threshold: {threshold || currentThreshold?.toFixed(2) || "—"}</Label>
+        <Label htmlFor="match-threshold">
+          Minimum confidence threshold: {displayedThreshold}%
+        </Label>
         <input
           id="match-threshold"
           type="range"

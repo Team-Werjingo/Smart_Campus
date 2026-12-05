@@ -12,5 +12,5 @@
 ## Architecture rules
 - Stack is TanStack Start + Supabase (Postgres/pgvector, Auth, Storage) using the project's own schema: profiles, lost_items, found_items, lost_embeddings, found_embeddings, score_comparison, messages.
 - The browser talks to Supabase directly under RLS. Reports are inserted from `ReportForm`, photos go to the private `report-images` bucket under `{userId}/...`.
-- Matching runs in the backend (Edge Function `embed-item`, called by `triggerMatching` in `src/lib/items.ts`); it calls the SigLIP 2 service in `siglip-service/`, stores 768-dimensional vectors, and writes above-threshold cosine scores to `score_comparison`. The configurable threshold is in `matching_settings`.
+- Matching embeddings are computed in the browser by `@huggingface/transformers` using `Xenova/clip-vit-base-patch32` (CLIP ViT-B/32), and stored as normalized 512-dimensional vectors. The `embed-item` Edge Function stores them; `refresh_item_matches` applies a 100x softmax to cosine scores across active found-item candidates per lost item and writes above-threshold relative confidence scores to `score_comparison`. The configurable threshold is in `matching_settings`.
 - Chat lives in `messages`, one conversation per (lost_id, found_id) pair that exists in `score_comparison`.

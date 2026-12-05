@@ -52,7 +52,7 @@ create policy report_images_insert on storage.objects for insert to authenticate
 -- 4) Live chat.
 alter publication supabase_realtime add table messages;
 
--- 5) Configurable cross-modal cosine similarity threshold.
+-- 5) Configurable relative-confidence threshold for cross-modal matching.
 create table if not exists matching_settings (
   singleton boolean primary key default true check (singleton),
   cosine_threshold real not null default 0.30 check (cosine_threshold >= 0 and cosine_threshold <= 1)
@@ -61,6 +61,9 @@ create table if not exists matching_settings (
 insert into matching_settings (singleton, cosine_threshold)
 values (true, 0.30)
 on conflict (singleton) do nothing;
+
+update matching_settings
+set cosine_threshold = round(cosine_threshold::numeric, 2)::real;
 
 alter table matching_settings enable row level security;
 revoke all on matching_settings from public, anon, authenticated;
@@ -95,22 +98,11 @@ begin
     end if;
 
     delete from score_comparison
-    where found_id = p_item_id;
-
-    insert into score_comparison (lost_id, found_id, score)
-    select le.lost_id, p_item_id, similarity.score
-    from lost_embeddings le
-    join lost_items li on li.id = le.lost_id and li.status = 'open'
-    join found_items fi on fi.id = p_item_id and fi.status = 'open'
-    cross join lateral (
-      select greatest(
-        0::real,
-        least(1::real, (1 - (le.text_embedding <=> v_embedding))::real)
-      ) as score
-    ) similarity
-    where similarity.score > v_threshold
-    on conflict (lost_id, found_id) do update
-      set score = excluded.score, created_at = now();
+    where exists (
+      select 1
+      from lost_embeddings le
+      where le.lost_id = score_comparison.lost_id
+    );
   elsif p_type = 'lost' then
     select text_embedding into v_embedding
     from lost_embeddings
@@ -122,24 +114,47 @@ begin
 
     delete from score_comparison
     where lost_id = p_item_id;
-
-    insert into score_comparison (lost_id, found_id, score)
-    select p_item_id, fe.found_id, similarity.score
-    from found_embeddings fe
-    join found_items fi on fi.id = fe.found_id and fi.status = 'open'
-    join lost_items li on li.id = p_item_id and li.status = 'open'
-    cross join lateral (
-      select greatest(
-        0::real,
-        least(1::real, (1 - (v_embedding <=> fe.image_embedding))::real)
-      ) as score
-    ) similarity
-    where similarity.score > v_threshold
-    on conflict (lost_id, found_id) do update
-      set score = excluded.score, created_at = now();
   else
     raise exception 'Unsupported item type: %', p_type;
   end if;
+
+  with candidate_logits as (
+    select
+      le.lost_id,
+      fe.found_id,
+      100.0::double precision *
+        (1.0::double precision - (le.text_embedding <=> fe.image_embedding)) as logit
+    from lost_embeddings le
+    join lost_items li on li.id = le.lost_id and li.status = 'open'
+    join found_embeddings fe on fe.image_embedding is not null
+    join found_items fi on fi.id = fe.found_id and fi.status = 'open'
+    where p_type = 'found' or le.lost_id = p_item_id
+  ),
+  centered_logits as (
+    select
+      lost_id,
+      found_id,
+      logit,
+      max(logit) over (partition by lost_id) as max_logit
+    from candidate_logits
+  ),
+  candidate_weights as (
+    select lost_id, found_id, exp(logit - max_logit) as weight
+    from centered_logits
+  ),
+  candidate_probabilities as (
+    select
+      lost_id,
+      found_id,
+      weight / sum(weight) over (partition by lost_id) as score
+    from candidate_weights
+  )
+  insert into score_comparison (lost_id, found_id, score)
+  select lost_id, found_id, score::real
+  from candidate_probabilities
+  where score > v_threshold
+  on conflict (lost_id, found_id) do update
+    set score = excluded.score, created_at = now();
 end;
 $$;
 

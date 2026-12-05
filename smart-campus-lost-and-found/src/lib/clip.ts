@@ -5,7 +5,7 @@ import {
   RawImage,
 } from "@huggingface/transformers";
 
-const MODEL_ID = "Xenova/clip-vit-base-patch32";
+export const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
 export const CLIP_EMBEDDING_DIMENSIONS = 512;
 
 type ClipModel = Awaited<ReturnType<typeof CLIPModel.from_pretrained>>;
@@ -20,9 +20,9 @@ let resourcesPromise: Promise<{
 
 function loadResources() {
   resourcesPromise ??= Promise.all([
-    CLIPModel.from_pretrained(MODEL_ID),
-    AutoProcessor.from_pretrained(MODEL_ID),
-    AutoTokenizer.from_pretrained(MODEL_ID),
+    CLIPModel.from_pretrained(CLIP_MODEL_ID),
+    AutoProcessor.from_pretrained(CLIP_MODEL_ID),
+    AutoTokenizer.from_pretrained(CLIP_MODEL_ID),
   ]).then(([model, processor, tokenizer]) => ({
     model,
     processor,
@@ -62,7 +62,8 @@ export async function imageEmbedding(file: File) {
 
 export async function textEmbedding(text: string) {
   const { model, processor, tokenizer } = await loadResources();
-  const inputs = tokenizer([text.trim()], { padding: true, truncation: true });
+  const prompt = `a photo of a lost ${text.trim()}`;
+  const inputs = tokenizer([prompt], { padding: true, truncation: true });
   const placeholder = await RawImage.fromBlob(
     new Blob([
       Uint8Array.from(

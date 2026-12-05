@@ -403,7 +403,7 @@ function MatchDetails() {
     (isFinder
       ? finderClaim?.status === "verified"
       : verification?.screen === "result" && verification.status === "verified");
-  const score = match ? Math.round(Number(match.score) * 100) : null;
+  const score = match ? (Number(match.score) * 100).toFixed(2) : null;
 
   async function reviewClaim(approve: boolean) {
     setVerificationBusy(true);
@@ -472,15 +472,15 @@ function MatchDetails() {
 
             <section className="panel space-y-4 p-5">
               <div>
-                <p className="text-sm font-semibold text-muted-foreground">Overall match score</p>
+                <p className="text-sm font-semibold text-muted-foreground">Relative match confidence</p>
                 <p className="text-4xl font-bold">
                   {score}
                   <span className="text-2xl">/100</span>
                 </p>
               </div>
               <div className="rounded-lg border-2 border-foreground bg-muted p-4 text-sm">
-                The current score compares your lost-item description with the found-item photo.
-                Location and time similarity are shown above but are not scored separately.
+                This confidence compares the lost-item description with this photo against other
+                active found-item photos using CLIP scores. Location and time are not scored.
               </div>
               {match.closed ? (
                 <div

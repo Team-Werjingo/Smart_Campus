@@ -5,28 +5,13 @@ TanStack Start + Tailwind, connected to your own Supabase project.
 1. `npm install`
 2. Copy `.env.example` to `.env` and fill in the Supabase URL and publishable key.
 3. Run your main schema, then `supabase/fixes.sql`, in Supabase SQL Editor.
-4. Generate a random token and save it as the Google Secret Manager secret `siglip-service-token`. Grant the Cloud Run runtime service account access to that secret, then deploy `siglip-service` from the app directory:
-   ```sh
-   gcloud run deploy siglip-service \
-     --source siglip-service \
-     --region YOUR_REGION \
-     --allow-unauthenticated \
-     --memory 4Gi \
-     --cpu 4 \
-     --concurrency 1 \
-     --timeout 900 \
-     --set-secrets SIGLIP_SERVICE_TOKEN=siglip-service-token:latest
-   ```
-   The container loads Google's `google/siglip2-base-patch16-224` model from Hugging Face on startup. Although Cloud Run allows the HTTP request, the endpoint requires the shared token.
-5. In Supabase -> Edge Functions -> Secrets, set:
-   - `SIGLIP_EMBEDDING_URL`: the Cloud Run service URL
-   - `SIGLIP_SERVICE_TOKEN`: the same secret configured on Cloud Run
-6. Deploy the Supabase Edge Function with gateway JWT verification disabled so browser CORS preflight requests can reach the function. The function still validates the user's Bearer token itself:
+4. For a new installation or when migrating from the previous embedding schema, run `supabase/clip-migration.sql` once to switch the embedding tables to CLIP's 512 dimensions. It clears existing embeddings, so do not rerun it on a live CLIP installation. For an existing CLIP installation, run `supabase/softmax-matching.sql` once instead; it preserves embeddings and refreshes scores as relative confidence values.
+5. Deploy the Supabase Edge Function with gateway JWT verification disabled so browser CORS preflight requests can reach the function. The function validates the user's Bearer token itself:
    ```sh
    supabase functions deploy embed-item --no-verify-jwt
    ```
-7. In Supabase -> Authentication -> Email Templates -> "Confirm signup", add `{{ .Token }}` so the email shows the 6-digit code.
-8. Run `npm run dev`.
+6. In Supabase -> Authentication -> Email Templates -> "Confirm signup", add `{{ .Token }}` so the email shows the 6-digit code.
+7. Run `npm run dev`.
 
 ## Admin dashboard
 
@@ -83,7 +68,7 @@ is only an Edge Function secret used to authorize the one superadmin account;
 do not place the account password or service-role key in a `VITE_*` variable or
 browser code. Set or rotate the password through Supabase Auth.
 
-Each report compresses its selected image in the browser to a maximum dimension of 1600 pixels and a target of about 500 KB before uploading it to Supabase or generating a normalized CLIP image embedding. The app begins loading the CLIP resources during browser idle time so they are usually ready before a user reaches the report form. The compressed image remains suitable for item-level visual matching; extremely fine details may be less clear than in the original camera file. It then invokes `embed-item` to store the 512-dimensional vectors and calculate normalized cosine similarity across lost descriptions and found images. Pairs above the configured threshold are saved to `score_comparison`; the user dashboard displays the top five scores per open lost report, while the admin dashboard can browse every comparison row. Run `supabase/clip-migration.sql` once in the Supabase SQL Editor before using the browser CLIP flow. The initial threshold is `0.30`. Once the admin migration is applied, use the
+Each report compresses its selected image in the browser to a maximum dimension of 1600 pixels and a target of about 500 KB before uploading it to Supabase or generating an embedding. Images and lost-item descriptions are embedded with `Xenova/clip-vit-base-patch32` (CLIP ViT-B/32) using `@huggingface/transformers`; the model returns normalized, 512-dimensional image and text embeddings in its shared space. Lost descriptions use the prompt template `a photo of a lost {description}`. The app begins loading CLIP resources during browser idle time so they are usually ready before a user reaches the report form. For each open lost report, the backend calculates cosine similarity against active found-item photos, multiplies scores by 100, and applies softmax across those candidates. Stored match scores are therefore relative confidence probabilities for a lost report—not raw cosine similarity or an absolute probability that an item belongs to someone. Pairs above the configured threshold are saved to `score_comparison`; the user dashboard displays the top five scores per open lost report, while the admin dashboard can browse every comparison row. Run `supabase/clip-migration.sql` once in the Supabase SQL Editor before using the browser CLIP flow. The initial relative-confidence threshold is `0.30`, adjustable in increments of `0.01`. Once the admin migration is applied, use the
 superadmin dashboard to adjust it (application users cannot update this table
 directly). A database owner can still set it manually in SQL Editor during
 initial setup:
