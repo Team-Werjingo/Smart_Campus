@@ -7,9 +7,19 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Logo } from "@/components/Logo";
-import { CAMPUS_EMAIL_DOMAIN, isCampusEmail } from "@/lib/campus";
+import { CAMPUS_EMAIL_DOMAINS, isCampusEmail } from "@/lib/campus";
+
+function getAuthRedirectUrl(path: string) {
+  const configuredUrl = import.meta.env.VITE_APP_URL?.trim();
+  const isLocalOrigin =
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1" ||
+    window.location.hostname === "[::1]";
+  const baseUrl =
+    configuredUrl || (isLocalOrigin ? "https://ibafound.netlify.app" : window.location.origin);
+  return new URL(path, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`).toString();
+}
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
@@ -32,19 +42,32 @@ function AuthPage() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [otpOpen, setOtpOpen] = useState(false);
-  const [otp, setOtp] = useState("");
+  const [verificationLinkOpen, setVerificationLinkOpen] = useState(false);
+  const [verifiedOpen, setVerifiedOpen] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotError, setForgotError] = useState("");
   const [resetOpen, setResetOpen] = useState(false);
   const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
 
   useEffect(() => {
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const queryParams = new URLSearchParams(window.location.search);
-    const isRecovery = hashParams.get("type") === "recovery" || queryParams.get("type") === "recovery";
+    const isRecovery =
+      hashParams.get("type") === "recovery" ||
+      queryParams.get("type") === "recovery" ||
+      queryParams.has("code");
+    const isVerified = queryParams.get("verified") === "1";
 
     if (isRecovery) {
       setResetOpen(true);
+      return;
+    }
+
+    if (isVerified) {
+      supabase.auth.getSession().then(({ data }) => {
+        if (data.session) setVerifiedOpen(true);
+      });
       return;
     }
 
@@ -61,7 +84,7 @@ function AuthPage() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!isCampusEmail(email)) {
-      toast.error(`Please use your @${CAMPUS_EMAIL_DOMAIN} email`);
+      toast.error(`Please use an @${CAMPUS_EMAIL_DOMAINS[0]} or @${CAMPUS_EMAIL_DOMAINS[1]} email`);
       return;
     }
     setBusy(true);
@@ -70,17 +93,19 @@ function AuthPage() {
         const { error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
-          options: { emailRedirectTo: `${window.location.origin}/dashboard`, data: { full_name: fullName.trim() } },
+          options: {
+            emailRedirectTo: getAuthRedirectUrl("/auth?verified=1"),
+            data: { full_name: fullName.trim() },
+          },
         });
         if (error) throw error;
-        setOtp("");
-        setOtpOpen(true);
+        setVerificationLinkOpen(true);
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
         if (error) {
           if (error.message.toLowerCase().includes("confirm")) {
-            setOtpOpen(true);
             await supabase.auth.resend({ type: "signup", email: email.trim() });
+            setVerificationLinkOpen(true);
             return;
           }
           throw error;
@@ -98,43 +123,32 @@ function AuthPage() {
     }
   }
 
-  // The email must contain the 6-digit code. In Supabase dashboard -> Authentication -> Email Templates
-  // -> "Confirm signup", add {{ .Token }} to the template.
-  async function verify() {
-    setBusy(true);
-    const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token: otp, type: "signup" });
-    setBusy(false);
-    if (error) {
-      toast.error(error.message);
-      return;
-    }
-    toast.success("Account activated");
-    setOtpOpen(false);
-    navigate({ to: "/dashboard", replace: true });
-  }
-
-  async function resend() {
-    const { error } = await supabase.auth.resend({ type: "signup", email: email.trim() });
-    if (error) toast.error(error.message);
-    else toast.success("New code sent");
-  }
-
   async function sendPasswordReset(e: React.FormEvent) {
     e.preventDefault();
     if (!isCampusEmail(email)) {
-      toast.error(`Please use your @${CAMPUS_EMAIL_DOMAIN} email`);
+      setForgotError(`Please use an @${CAMPUS_EMAIL_DOMAINS[0]} or @${CAMPUS_EMAIL_DOMAINS[1]} email`);
       return;
     }
+    setForgotError("");
     setBusy(true);
     try {
+      const normalizedEmail = email.trim().toLowerCase();
+      const { data: accountData, error: accountError } = await supabase.rpc("account_exists_by_email", {
+        p_email: normalizedEmail,
+      });
+      if (accountError) throw accountError;
+      if (!accountData) {
+        setForgotError("Account does not exist.");
+        return;
+      }
       const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: `${window.location.origin}/auth`,
+        redirectTo: getAuthRedirectUrl("/auth"),
       });
       if (error) throw error;
       toast.success("Password reset email sent. Check your inbox.");
       setForgotOpen(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not send reset email");
+      setForgotError(error instanceof Error ? error.message : "Could not send reset email");
     } finally {
       setBusy(false);
     }
@@ -146,6 +160,10 @@ function AuthPage() {
       toast.error("Password must be at least 8 characters");
       return;
     }
+    if (newPassword !== confirmPassword) {
+      toast.error("Passwords do not match");
+      return;
+    }
     setBusy(true);
     try {
       const { error } = await supabase.auth.updateUser({ password: newPassword });
@@ -154,8 +172,13 @@ function AuthPage() {
       toast.success("Password updated. Please sign in.");
       setResetOpen(false);
       setNewPassword("");
+      setConfirmPassword("");
       window.history.replaceState({}, "", "/auth");
       setMode("signin");
+      window.setTimeout(() => {
+        window.close();
+        window.location.replace("about:blank");
+      }, 700);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not update password");
     } finally {
@@ -187,7 +210,7 @@ function AuthPage() {
           </div>
           <h1 className="text-2xl font-bold">{mode === "signin" ? "Welcome back" : "Join your campus"}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {CAMPUS_EMAIL_DOMAIN ? `Use your @${CAMPUS_EMAIL_DOMAIN} email.` : "Use your campus email address."}
+            Use your @iba.edu.pk or @khi.iba.edu.pk email.
           </p>
           <form onSubmit={submit} className="mt-6 space-y-4">
             {mode === "signup" && (
@@ -198,7 +221,7 @@ function AuthPage() {
             )}
             <div className="space-y-1.5">
               <Label htmlFor="email">Campus email</Label>
-              <Input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="border-2" placeholder={CAMPUS_EMAIL_DOMAIN ? `you@${CAMPUS_EMAIL_DOMAIN}` : "you@university.edu"} />
+              <Input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="border-2" placeholder="you@iba.edu.pk" />
             </div>
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
@@ -219,7 +242,10 @@ function AuthPage() {
         </div>
       </main>
 
-      <Dialog open={forgotOpen} onOpenChange={setForgotOpen}>
+      <Dialog open={forgotOpen} onOpenChange={(open) => {
+        setForgotOpen(open);
+        if (!open) setForgotError("");
+      }}>
         <DialogContent className="border-2 border-foreground">
           <DialogHeader>
             <DialogTitle>Reset your password</DialogTitle>
@@ -228,8 +254,16 @@ function AuthPage() {
           <form onSubmit={sendPasswordReset} className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="forgot-email">Campus email</Label>
-              <Input id="forgot-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={CAMPUS_EMAIL_DOMAIN ? `you@${CAMPUS_EMAIL_DOMAIN}` : "you@university.edu"} className="border-2" />
+              <Input id="forgot-email" type="email" required value={email} onChange={(e) => {
+                setEmail(e.target.value);
+                if (forgotError) setForgotError("");
+              }} placeholder="you@iba.edu.pk" className="border-2" />
             </div>
+            {forgotError && (
+              <div role="alert" className="rounded-md border border-destructive bg-destructive/10 px-3 py-2 text-sm font-semibold text-destructive">
+                {forgotError}
+              </div>
+            )}
             <Button type="submit" variant="hero" size="lg" className="w-full" disabled={busy || !email.trim()}>
               {busy && <Loader2 className="animate-spin" />} Send reset link
             </Button>
@@ -248,33 +282,46 @@ function AuthPage() {
               <Label htmlFor="new-password">New password</Label>
               <Input id="new-password" type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="border-2" />
             </div>
-            <Button type="submit" variant="hero" size="lg" className="w-full" disabled={busy || newPassword.length < 8}>
+            <div className="space-y-1.5">
+              <Label htmlFor="confirm-password">Confirm password</Label>
+              <Input id="confirm-password" type="password" required minLength={8} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="border-2" />
+            </div>
+            <Button type="submit" variant="hero" size="lg" className="w-full" disabled={busy || newPassword.length < 8 || confirmPassword.length < 8}>
               {busy && <Loader2 className="animate-spin" />} Update password
             </Button>
           </form>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={otpOpen} onOpenChange={setOtpOpen}>
+      <Dialog open={verificationLinkOpen} onOpenChange={setVerificationLinkOpen}>
         <DialogContent className="border-2 border-foreground">
           <DialogHeader>
             <div className="mb-2 flex h-11 w-11 items-center justify-center rounded-lg border-2 border-foreground bg-accent"><MailCheck className="h-5 w-5" /></div>
             <DialogTitle>Verify your email</DialogTitle>
             <DialogDescription>
-              Enter the 6-digit code sent to <strong>{email}</strong>. You can also tap the link in that email.
+              A verification link was sent to <strong>{email}</strong>. Open the link to activate your account.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex justify-center py-2">
-            <InputOTP maxLength={6} value={otp} onChange={setOtp}>
-              <InputOTPGroup>
-                {[0, 1, 2, 3, 4, 5].map((i) => <InputOTPSlot key={i} index={i} className="h-12 w-11 border-foreground text-lg" />)}
-              </InputOTPGroup>
-            </InputOTP>
-          </div>
-          <Button variant="hero" size="lg" disabled={otp.length !== 6 || busy} onClick={verify}>
-            {busy && <Loader2 className="animate-spin" />} Activate account
+          <Button variant="hero" size="lg" className="w-full" onClick={() => setVerificationLinkOpen(false)}>
+            Got it
           </Button>
-          <button type="button" onClick={resend} className="text-sm font-medium underline underline-offset-4">Resend code</button>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={verifiedOpen} onOpenChange={setVerifiedOpen}>
+        <DialogContent className="border-2 border-foreground">
+          <DialogHeader>
+            <div className="mb-2 flex h-11 w-11 items-center justify-center rounded-lg border-2 border-foreground bg-accent"><MailCheck className="h-5 w-5" /></div>
+            <DialogTitle>Email verified</DialogTitle>
+            <DialogDescription>Your campus account has been activated successfully.</DialogDescription>
+          </DialogHeader>
+          <Button variant="hero" size="lg" className="w-full" onClick={() => {
+            setVerifiedOpen(false);
+            window.history.replaceState({}, "", "/auth");
+            navigate({ to: "/dashboard", replace: true });
+          }}>
+            Continue
+          </Button>
         </DialogContent>
       </Dialog>
 

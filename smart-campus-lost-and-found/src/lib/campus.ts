@@ -1,12 +1,9 @@
-// Only emails from this domain (and its subdomains, like khi.iba.edu.pk) can sign up.
-// Leave empty to accept any email address.
-export const CAMPUS_EMAIL_DOMAIN: string = "iba.edu.pk";
+// Only these campus email domains can sign up.
+export const CAMPUS_EMAIL_DOMAINS: readonly string[] = ["iba.edu.pk", "khi.iba.edu.pk"];
 
 export function isCampusEmail(email: string) {
-  if (!CAMPUS_EMAIL_DOMAIN) return true;
   const host = email.trim().toLowerCase().split("@")[1] ?? "";
-  const domain = CAMPUS_EMAIL_DOMAIN.toLowerCase();
-  return host === domain || host.endsWith(`.${domain}`);
+  return CAMPUS_EMAIL_DOMAINS.some((domain) => host === domain);
 }
 
 // Max ranked matches shown per lost item on the dashboard.
