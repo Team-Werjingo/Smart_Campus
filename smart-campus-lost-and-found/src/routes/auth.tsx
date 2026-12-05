@@ -11,14 +11,20 @@ import { Logo } from "@/components/Logo";
 import { CAMPUS_EMAIL_DOMAINS, isCampusEmail } from "@/lib/campus";
 
 function getAuthRedirectUrl(path: string) {
-  const configuredUrl = import.meta.env.VITE_APP_URL?.trim();
-  const isLocalOrigin =
-    window.location.hostname === "localhost" ||
-    window.location.hostname === "127.0.0.1" ||
-    window.location.hostname === "[::1]";
-  const baseUrl =
-    configuredUrl || (isLocalOrigin ? "https://ibafound.netlify.app" : window.location.origin);
-  return new URL(path, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`).toString();
+  return new URL(path, window.location.origin).toString();
+}
+
+function getErrorMessage(error: unknown, fallback: string) {
+  if (error instanceof Error) return error.message;
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string"
+  ) {
+    return error.message;
+  }
+  return fallback;
 }
 
 export const Route = createFileRoute("/auth")({
@@ -54,6 +60,7 @@ function AuthPage() {
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const queryParams = new URLSearchParams(window.location.search);
     const isRecovery =
+      queryParams.get("flow") === "recovery" ||
       hashParams.get("type") === "recovery" ||
       queryParams.get("type") === "recovery" ||
       queryParams.has("code");
@@ -142,13 +149,13 @@ function AuthPage() {
         return;
       }
       const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: getAuthRedirectUrl("/auth"),
+        redirectTo: getAuthRedirectUrl("/auth?flow=recovery"),
       });
       if (error) throw error;
       toast.success("Password reset email sent. Check your inbox.");
       setForgotOpen(false);
     } catch (error) {
-      setForgotError(error instanceof Error ? error.message : "Could not send reset email");
+      setForgotError(getErrorMessage(error, "Could not send reset email"));
     } finally {
       setBusy(false);
     }
@@ -227,7 +234,11 @@ function AuthPage() {
               <div className="flex items-center justify-between">
                 <Label htmlFor="password">Password</Label>
                 {mode === "signin" && (
-                  <button type="button" onClick={() => setForgotOpen(true)} className="text-sm font-semibold text-primary underline underline-offset-4">
+                  <button
+                    type="button"
+                    onClick={() => setForgotOpen(true)}
+                    className="cursor-pointer text-sm font-semibold text-primary underline underline-offset-4 transition-colors hover:text-primary/75 focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  >
                     Forgot password?
                   </button>
                 )}
