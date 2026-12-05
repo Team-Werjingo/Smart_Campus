@@ -7,7 +7,7 @@ export function isCampusEmail(email: string) {
 }
 
 // Max ranked matches shown per lost item on the dashboard.
-export const MATCHES_PER_ITEM = 1;
+export const MATCHES_PER_ITEM = 5;
 
 export const CAMPUS_LOCATIONS = [
   "Tabba Academic Block",
