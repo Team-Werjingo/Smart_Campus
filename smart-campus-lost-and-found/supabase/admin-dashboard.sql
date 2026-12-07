@@ -1,6 +1,7 @@
 -- Run once in Supabase SQL Editor after the main schema and fixes.sql.
 -- This migration adds role-gated admin reads, one-time superadmin bootstrap support,
--- and superadmin-only settings RPCs. Superadmins sign in with their normal password.
+-- admin email MFA sessions, and superadmin-only settings RPCs. Admins sign in with
+-- their normal password and complete email MFA before accessing the admin dashboard.
 
 alter table public.profiles
   add column if not exists role text not null default 'user';
@@ -29,6 +30,42 @@ as $$
   select role from public.profiles where id = auth.uid()
 $$;
 
+create table if not exists public.admin_mfa_sessions (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  session_id uuid not null,
+  verified_at timestamptz not null,
+  expires_at timestamptz not null,
+  primary key (user_id, session_id)
+);
+
+create table if not exists public.admin_mfa_challenges (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  session_id uuid not null,
+  sent_at timestamptz not null,
+  primary key (user_id, session_id)
+);
+
+alter table public.admin_mfa_sessions enable row level security;
+alter table public.admin_mfa_challenges enable row level security;
+revoke all on public.admin_mfa_sessions, public.admin_mfa_challenges from public, anon, authenticated;
+grant all on public.admin_mfa_sessions, public.admin_mfa_challenges to service_role;
+
+create or replace function public.has_admin_mfa()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth, pg_temp
+as $$
+  select exists (
+    select 1
+    from public.admin_mfa_sessions
+    where user_id = auth.uid()
+      and session_id::text = (auth.jwt() ->> 'session_id')
+      and expires_at > now()
+  )
+$$;
+
 create or replace function public.is_admin()
 returns boolean
 language sql
@@ -36,7 +73,10 @@ stable
 security definer
 set search_path = public, pg_temp
 as $$
-  select coalesce(public.current_profile_role() in ('admin', 'superadmin'), false)
+  select coalesce(
+    public.current_profile_role() in ('admin', 'superadmin') and public.has_admin_mfa(),
+    false
+  )
 $$;
 
 create or replace function public.is_superadmin()
@@ -46,7 +86,7 @@ stable
 security definer
 set search_path = public, pg_temp
 as $$
-  select coalesce(public.current_profile_role() = 'superadmin', false)
+  select coalesce(public.current_profile_role() = 'superadmin' and public.has_admin_mfa(), false)
 $$;
 
 create or replace function public.can_access_admin_dashboard()
@@ -57,24 +97,22 @@ security definer
 set search_path = public, pg_temp
 as $$
   select case public.current_profile_role()
-    when 'admin' then true
-    when 'superadmin' then true
+    when 'admin' then public.has_admin_mfa()
+    when 'superadmin' then public.has_admin_mfa()
     else false
   end
 $$;
 
 revoke all on function public.current_profile_role() from public, anon;
+revoke all on function public.has_admin_mfa() from public, anon;
 revoke all on function public.is_admin() from public, anon;
 revoke all on function public.is_superadmin() from public, anon;
 revoke all on function public.can_access_admin_dashboard() from public, anon;
 grant execute on function public.current_profile_role() to authenticated;
+grant execute on function public.has_admin_mfa() to authenticated;
 grant execute on function public.is_admin() to authenticated;
 grant execute on function public.is_superadmin() to authenticated;
 grant execute on function public.can_access_admin_dashboard() to authenticated;
-
-drop function if exists public.is_superadmin_with_mfa();
-drop function if exists public.has_admin_mfa();
-drop table if exists public.admin_mfa_sessions;
 
 -- Client users may only read their own profile and edit their display name and avatar path.
 -- Role changes are only possible through set_user_role() below.

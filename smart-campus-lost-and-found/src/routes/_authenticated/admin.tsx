@@ -1,6 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -8,11 +8,13 @@ import {
   Building2,
   CalendarDays,
   Check,
+  Clock3,
   ClipboardList,
   FileImage,
   ImageOff,
   LayoutDashboard,
   Loader2,
+  MailCheck,
   MessageSquareWarning,
   RefreshCw,
   Settings,
@@ -38,12 +40,249 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import { signedUrls, shortText } from "@/lib/items";
+
+const ADMIN_OTP_LIFETIME_MS = 2 * 60 * 1000;
+
+type AdminMfaResponse = {
+  verified?: boolean;
+  challenge_sent_at?: string | null;
+  error?: string;
+};
+
+async function requestAdminMfa(action: "status" | "send" | "verify", code?: string) {
+  const { data, error } = await supabase.functions.invoke<AdminMfaResponse>("admin-mfa", {
+    body: { action, ...(code ? { code } : {}) },
+  });
+  if (error) {
+    if ("context" in error && error.context instanceof Response) {
+      const body: unknown = await error.context
+        .clone()
+        .json()
+        .catch(() => null);
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "error" in body &&
+        typeof body.error === "string"
+      ) {
+        throw new Error(body.error);
+      }
+    }
+    throw error;
+  }
+  if (!data) throw new Error("The verification service returned no response.");
+  return data;
+}
+
+function AdminMfaDialog({
+  email,
+  onVerified,
+  onCancel,
+}: {
+  email: string;
+  onVerified: Dispatch<SetStateAction<boolean>>;
+  onCancel: () => void;
+}) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    let active = true;
+    async function initialize() {
+      try {
+        const status = await requestAdminMfa("status");
+        if (!active) return;
+        if (status.verified) {
+          onVerified(true);
+          return;
+        }
+        if (status.challenge_sent_at) {
+          setExpiresAt(new Date(status.challenge_sent_at).getTime() + ADMIN_OTP_LIFETIME_MS);
+          setBusy(false);
+          return;
+        }
+        const sent = await requestAdminMfa("send");
+        if (!active) return;
+        setExpiresAt(
+          sent.challenge_sent_at
+            ? new Date(sent.challenge_sent_at).getTime() + ADMIN_OTP_LIFETIME_MS
+            : Date.now() + ADMIN_OTP_LIFETIME_MS,
+        );
+      } catch (requestError) {
+        if (active) {
+          setExpiresAt(Date.now());
+          setError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Could not send the verification code.",
+          );
+        }
+      } finally {
+        if (active) setBusy(false);
+      }
+    }
+    void initialize();
+    return () => {
+      active = false;
+    };
+  }, [onVerified]);
+
+  useEffect(() => {
+    if (expiresAt === null) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [expiresAt]);
+
+  const secondsLeft = expiresAt === null ? 0 : Math.max(0, Math.ceil((expiresAt - now) / 1000));
+  const canResend = expiresAt !== null && secondsLeft === 0;
+  const timeLabel = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}`;
+
+  async function resendCode() {
+    setBusy(true);
+    setError("");
+    try {
+      const sent = await requestAdminMfa("send");
+      setCode("");
+      setExpiresAt(
+        sent.challenge_sent_at
+          ? new Date(sent.challenge_sent_at).getTime() + ADMIN_OTP_LIFETIME_MS
+          : Date.now() + ADMIN_OTP_LIFETIME_MS,
+      );
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not send the verification code.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyCode(event: FormEvent) {
+    event.preventDefault();
+    if (!/^\d{6}$/.test(code)) {
+      setError("Enter the 6-digit code from your email.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await requestAdminMfa("verify", code);
+      if (!result.verified) throw new Error(result.error ?? "Could not verify the code.");
+      onVerified(true);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not verify the code.");
+      setCode("");
+      if (expiresAt !== null && Date.now() >= expiresAt) setExpiresAt(Date.now());
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={() => {}}>
+      <DialogContent
+        className="max-w-sm gap-5 border-2 border-foreground bg-card p-7 shadow-[5px_5px_0_hsl(var(--foreground))]"
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onInteractOutside={(event) => event.preventDefault()}
+      >
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-foreground bg-accent">
+          <MailCheck className="h-6 w-6" />
+        </div>
+        <DialogHeader className="items-center text-center">
+          <DialogTitle className="font-display text-xl font-bold">Verify admin access</DialogTitle>
+          <DialogDescription className="text-sm leading-5">
+            Enter the 6-digit code sent to{" "}
+            <strong className="break-all text-foreground">{email}</strong>.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={verifyCode} className="space-y-4">
+          <div className="flex justify-center">
+            <InputOTP
+              maxLength={6}
+              pattern="[0-9]*"
+              inputMode="numeric"
+              value={code}
+              onChange={(value) => {
+                setCode(value);
+                if (error) setError("");
+              }}
+              disabled={busy}
+              aria-label="6-digit email verification code"
+            >
+              <InputOTPGroup className="gap-2">
+                {Array.from({ length: 6 }, (_, index) => (
+                  <InputOTPSlot
+                    key={index}
+                    index={index}
+                    className="h-11 w-10 rounded-md border-2 border-foreground bg-background text-lg font-bold shadow-[2px_2px_0_hsl(var(--foreground))]"
+                  />
+                ))}
+              </InputOTPGroup>
+            </InputOTP>
+          </div>
+          {error && (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive bg-destructive/10 px-3 py-2 text-sm font-semibold text-destructive"
+            >
+              {error}
+            </p>
+          )}
+          {expiresAt !== null && !canResend && (
+            <p className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Clock3 className="h-4 w-4" /> Code expires in {timeLabel}
+            </p>
+          )}
+          <Button
+            type="submit"
+            variant="hero"
+            size="lg"
+            className="w-full"
+            disabled={busy || code.length !== 6}
+          >
+            {busy && <Loader2 className="animate-spin" />} Verify and continue
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full border-2 border-foreground"
+            onClick={resendCode}
+            disabled={busy || !canResend}
+          >
+            {busy && expiresAt !== null && canResend ? <Loader2 className="animate-spin" /> : null}
+            {canResend ? "Resend OTP" : `Resend OTP${secondsLeft > 0 ? ` in ${timeLabel}` : ""}`}
+          </Button>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="w-full text-center text-sm font-semibold text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Return to user dashboard
+          </button>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export const Route = createFileRoute("/_authenticated/admin")({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -198,6 +437,7 @@ function AdminDashboard() {
   const [dateRange, setDateRange] = useState<DashboardRange>("30d");
   const [pendingRoleChange, setPendingRoleChange] = useState<PendingRoleChange>(null);
   const [imagePreview, setImagePreview] = useState<ImagePreview>(null);
+  const [mfaVerified, setMfaVerified] = useState(false);
   const [selectedDisputeId, setSelectedDisputeId] = useState<string | null>(
     search.disputeId ?? null,
   );
@@ -208,10 +448,11 @@ function AdminDashboard() {
   const since = rangeStart(dateRange);
 
   const canView = isAdmin || isSuperadmin;
+  const canAccessAdminData = canView && mfaVerified;
 
   const statsQuery = useQuery({
     queryKey: ["admin-stats", dateRange],
-    enabled: canView,
+    enabled: canAccessAdminData,
     queryFn: async () => {
       const lost = supabase.from("lost_items").select("id", { count: "exact", head: true });
       const found = supabase.from("found_items").select("id", { count: "exact", head: true });
@@ -247,7 +488,7 @@ function AdminDashboard() {
 
   const reportAnalyticsQuery = useQuery({
     queryKey: ["admin-report-analytics", dateRange],
-    enabled: canView,
+    enabled: canAccessAdminData,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("get_admin_dashboard_analytics", { p_from: since });
       if (error) throw error;
@@ -266,7 +507,7 @@ function AdminDashboard() {
 
   const usersQuery = useQuery({
     queryKey: ["admin-dashboard-users"],
-    enabled: canView,
+    enabled: canAccessAdminData,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("list_admin_dashboard_users");
       if (error) throw error;
@@ -276,7 +517,7 @@ function AdminDashboard() {
 
   const disputesQuery = useQuery({
     queryKey: ["admin-disputes"],
-    enabled: canView && section === "disputes",
+    enabled: canAccessAdminData && section === "disputes",
     refetchInterval: 15_000,
     queryFn: async (): Promise<AdminDispute[]> => {
       const { data, error } = await supabase
@@ -361,7 +602,7 @@ function AdminDashboard() {
 
   const disputeUpdatesQuery = useQuery({
     queryKey: ["admin-dispute-updates", selectedDispute?.id],
-    enabled: canView && section === "disputes" && !!selectedDispute,
+    enabled: canAccessAdminData && section === "disputes" && !!selectedDispute,
     refetchInterval: 15_000,
     queryFn: async () => {
       const { data, error } = await supabase
@@ -376,7 +617,7 @@ function AdminDashboard() {
 
   const disputeContextQuery = useQuery({
     queryKey: ["admin-dispute-context", selectedDispute?.id],
-    enabled: canView && section === "disputes" && !!selectedDispute,
+    enabled: canAccessAdminData && section === "disputes" && !!selectedDispute,
     queryFn: async (): Promise<AdminDisputeContext | null> => {
       const { data, error } = await supabase.rpc("admin_get_dispute_context", {
         p_dispute_id: selectedDispute!.id,
@@ -422,7 +663,7 @@ function AdminDashboard() {
 
   const matchesQuery = useQuery({
     queryKey: ["admin-matches", matchPage],
-    enabled: canView && section === "matching",
+    enabled: canAccessAdminData && section === "matching",
     queryFn: async () => {
       const start = matchPage * PAGE_SIZE;
       const { data, error } = await supabase
@@ -447,7 +688,7 @@ function AdminDashboard() {
 
   const lostItemsQuery = useQuery({
     queryKey: ["admin-lost-reports", lostPage],
-    enabled: canView && section === "reports",
+    enabled: canAccessAdminData && section === "reports",
     queryFn: async () => {
       const start = lostPage * PAGE_SIZE;
       const { data, error } = await supabase
@@ -474,7 +715,7 @@ function AdminDashboard() {
 
   const foundItemsQuery = useQuery({
     queryKey: ["admin-found-reports", foundPage],
-    enabled: canView && section === "reports",
+    enabled: canAccessAdminData && section === "reports",
     queryFn: async () => {
       const start = foundPage * PAGE_SIZE;
       const { data, error } = await supabase
@@ -502,7 +743,7 @@ function AdminDashboard() {
 
   const officeQuery = useQuery({
     queryKey: ["admin-office-items", officePage],
-    enabled: canView && section === "office",
+    enabled: canAccessAdminData && section === "office",
     queryFn: async () => {
       const start = officePage * PAGE_SIZE;
       const { data, error } = await supabase
@@ -531,7 +772,7 @@ function AdminDashboard() {
 
   const thresholdQuery = useQuery({
     queryKey: ["admin-matching-threshold"],
-    enabled: canView && isSuperadmin && section === "settings",
+    enabled: canAccessAdminData && isSuperadmin && section === "settings",
     queryFn: async () => {
       const { data, error } = await supabase
         .from("matching_settings")
@@ -592,6 +833,19 @@ function AdminDashboard() {
             <Button className="mt-6" variant="hero" onClick={() => navigate({ to: "/dashboard" })}>Return to user dashboard</Button>
           </section>
         </main>
+      </div>
+    );
+  }
+
+  if (!mfaVerified) {
+    return (
+      <div className="min-h-screen">
+        <AppNav />
+        <AdminMfaDialog
+          email={me?.email ?? ""}
+          onVerified={setMfaVerified}
+          onCancel={() => navigate({ to: "/dashboard" })}
+        />
       </div>
     );
   }

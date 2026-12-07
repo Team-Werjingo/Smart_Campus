@@ -10,7 +10,9 @@ TanStack Start + Tailwind, connected to your own Supabase project.
    ```sh
    supabase functions deploy embed-item --no-verify-jwt
    ```
-6. In Supabase -> Authentication -> Email Templates -> "Confirm signup", add `{{ .Token }}` so the email shows the 6-digit code.
+6. In Supabase -> Authentication -> Email Templates -> "Magic Link", include
+   `{{ .Token }}` so the admin verification email displays its 6-digit code.
+   Keep `{{ .Token }}` in "Confirm signup" as well for new account verification.
 7. Run `npm run dev`.
 
 ## Admin dashboard
@@ -35,9 +37,14 @@ default. To configure one superadmin:
    Each function validates the caller's Supabase access token itself. The
    bootstrap function promotes only the exact configured email, and refuses
    to replace an already established superadmin.
-4. Sign in with the configured account using the normal email and password.
-   Superadmins do not receive a separate OTP prompt at sign-in or when opening
-   `/admin`.
+4. Deploy the admin MFA function:
+   ```sh
+   supabase functions deploy admin-mfa --no-verify-jwt
+   ```
+   Admins and superadmins sign in with their normal email and password. When
+   they open `/admin`, the app emails a six-digit OTP that must be verified
+   before the dashboard and its data become available. Each code expires after
+   two minutes; a replacement can be requested once it expires.
 
 The dashboard has sidebar sections for the overview, disputes, users, reports,
 matching performance, office-held items, and settings. The Disputes section
